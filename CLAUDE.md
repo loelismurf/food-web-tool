@@ -38,6 +38,15 @@ eCamp: Camp → Period (start/end) → Day (dayOffset) · Activity + ScheduleEnt
 - Suche: Die Suchfunktionen der Websites sind in deren robots.txt gesperrt. Darum gibt es einen lokalen Index `web_rezepte` aus den Sitemaps (Titel aus der URL, echter Titel nach der Vorschau). Das Frontend lädt den Index alle 14 Tage neu, eine Quelle pro Anfrage. Die Fooby-Sitemap braucht ~40 s.
 - Der direkte Zugriff auf die Algolia-API von Betty Bossi (Schlüssel aus deren JavaScript) ist bewusst nicht eingebaut.
 
+## Preise und Kosten (Dez 2026)
+- **Shop-Module** `includes/shops/<code>.php` (coop, migros, aldi, eigen): Jedes Modul erbt von `ShopModul` (`basis.php`) und endet mit `return new ShopXy();`. Die Registry ist `SHOP_MODULE` in `preis_service.php`. Ein neuer Laden = neue Datei + Eintrag in `SHOP_MODULE`. Die Basis liefert HTTP (nur https, ehrlicher UA, robots.txt, Pause `PREISE_PAUSE`), JSON-LD- und Kachel-Parser und den Packungsparser.
+- **Kein Umgehen von Bot-Schutz**: 401/403/429 bzw. Captcha (DataDome, Akamai, Cloudflare) → `ShopGesperrt` → Status «gesperrt», kein Retry. Coop ist gesperrt (DataDome), Migros liefert serverseitig keine Preise (SPA). Ein Zugriff auf die internen APIs (Migros Gast-Token, Algolia o.ä.) ist bewusst nicht eingebaut. Für diese Läden gibt es das Lesezeichen «Preis → Riko» (`js/preise.js`, `lesezeichenQuelle`): Es liest JSON-LD und Kacheln im Browser der Person und öffnet `#/preisimport/<base64url>`. `browser_import()` speichert die Daten.
+- **Tabellen**: `shop_produkte` (Packung in Basiseinheit g/ml/Stk), `shop_preise` (1 Preis pro Tag = Verlauf), `shop_listen` (Kategorieseiten, täglich gelesen), `artikel_produkte` (art auto|manuell|abgelehnt, `bevorzugt`, `punkte`), `shop_laeufe` (Log, 90 Tage). `plaene.laden` = Standardladen des Plans (NULL = günstigster), `artikel.g_pro_stk` für Stk↔g.
+- **Harmonisierung** (`harmonie_*` in `preis_service.php`): Umlaute/Grössen/Marken weg, Stamm, Komposita: Wortende-Treffer 0.85 (Butterzopf ⊃ Zopf), Wortanfang 0.35 (Milchschokolade ≠ Milch). Wörter nach «mit/und/an/auf/in/nach» im Produktnamen zählen halb («Grittibänz mit Hagelzucker» ≠ Zucker). Schwelle `HARMONIE_SCHWELLE` 0.6. Abgelehnte Paare werden nie wieder automatisch zugeordnet. `auto_zuordnen()` läuft nach jedem Preislauf und beim Anlegen von Artikeln.
+- **Kosten** (`includes/kosten.php`): Einheiten → Basis (`EINHEIT_BASIS`), g↔ml mit Dichte 1 (als «ca.» markiert). Produktwahl: fester Laden (bevorzugtes Produkt zuerst) oder günstigster pro Basiseinheit. Hochrechnung = bekannte Kosten ÷ Abdeckung × (alle Personentage ÷ geplante Personentage). Die Bestellliste rundet auf ganze Packungen. Die Mengen kommen aus `plan_mengenzeilen()` (gleiche Logik wie `mengen.php`).
+- **Cron**: `cron.php` (CLI oder `?token=CRON_TOKEN`, Lock-Datei) → `preise_aktualisieren()`: zuerst Listen, dann zugeordnete Produkte mit Preis älter als 20 h, max. `PREISE_MAX_PRO_LAUF`.
+- **Getestet** (lokal, Dez 2026): Parser-/Matching-Tests, Service-E2E in einer zurückgerollten Transaktion (Zuordnung, Umrechnung, Kosten, Hochrechnung, Bestellliste, CSV, Ablehnen, Browser-Import, Zusammenführen). Live: Aldi-Kategorieseite liefert 60 Produkte, Coop gesperrt, Migros über das Lesezeichen (31 Produkte von einer Produktseite). Die UI wurde im Browser geprüft (Preise, Zuordnungsdialog, Kosten-Tab, Bestellliste, Badges in Rezept und Menü-Dialog).
+
 ## Regeln
 - Optimistic Locking: `rezepte.version`, `mahlzeiten.version`. Ein Konflikt gibt 409 `{konflikt:true}` zurück.
 - Löschschutz: Rezepte und Artikel, die noch verwendet werden, lassen sich nicht löschen (409). Für Duplikate gibt es «Artikel zusammenführen». Zeilen mit Einträgen und Verkürzen des Zeitraums gibt 409, ausser mit `erzwingen`.
@@ -53,7 +62,7 @@ eCamp: Camp → Period (start/end) → Day (dayOffset) · Activity + ScheduleEnt
 - **Nextcloud nicht gegen einen echten Server getestet**, nur die Fehlerpfade (kein Ordner, Server nicht erreichbar).
 
 ## Offene Punkte / Ideen
-- Einkaufsliste (Tage wählen → Mengen je Artikel+Einheit summieren, nach Abteilung) – `mengenSumme()` in `js/mengen.js` ist die Basis.
+- Einkaufsliste: Die Bestellliste pro Laden (`bestellliste()` in `kosten.php`) gibt es. Offen ist eine reine Mengenliste ohne Produkte/Preise.
 - PDF-Menüplan (eigener PDF-Writer wie in riko-budget `includes/pdf.php`).
 - Schnittstelle (Token-API auf die Service-Schicht, evtl. eCamp-Import der Perioden).
 - Drag & Drop funktioniert nur mit Maus. Auf Touch geht es über «Verschieben / Kopieren …» im Dialog.
