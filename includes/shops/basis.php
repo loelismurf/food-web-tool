@@ -1,0 +1,417 @@
+<?php
+/**
+ * Gemeinsame Basis aller Laden-Module (Crawler). Jedes Modul liegt in einer eigenen Datei
+ * (includes/shops/<code>.php), erbt von ShopModul und ueberschreibt nur, was beim Laden anders ist:
+ * URL-Muster, Artikelnummer, Kacheltext.
+ *
+ * Datenquellen eines Moduls (in dieser Reihenfolge):
+ *  1. Crawler: oeffentliche Produkt- oder Listenseite per HTTP GET (ehrlicher User-Agent, robots.txt,
+ *     Pause zwischen Abrufen). Gelesen werden schema.org-Daten (JSON-LD «Product») und Produktkacheln.
+ *     Antwortet der Laden mit einer Sperre (403/429, Captcha, Bot-Schutz), bricht das Modul fuer
+ *     diesen Lauf ab und meldet «gesperrt». Es gibt keine Umgehungsversuche.
+ *  2. Browser-Import: Ein Lesezeichen liest die Seite, die man selbst im Browser geoeffnet hat,
+ *     und gibt die Produktdaten an die App weiter (browser_parsen).
+ *  3. Manuell: Preis von Hand erfassen.
+ *
+ * Ein Produkt ist ein Array:
+ *  ['nummer', 'name', 'marke', 'url', 'packung_menge', 'packung_einheit' (g|ml|Stk), 'preis', 'gtin', 'kategorie']
+ */
+
+declare(strict_types=1);
+
+/** Der Laden hat den Abruf gesperrt (Bot-Schutz, Captcha, 403/429) oder robots.txt verbietet ihn. */
+final class ShopGesperrt extends RuntimeException {}
+
+/** Die Seite gibt es nicht (mehr). */
+final class ShopNichtGefunden extends RuntimeException {}
+
+abstract class ShopModul
+{
+    abstract public function code(): string;
+
+    abstract public function name(): string;
+
+    /** Farbe fuer die Anzeige */
+    public function farbe(): string { return '#4b5563'; }
+
+    /** Basis-URL des Ladens (fuer robots.txt und Hinweise) */
+    abstract public function basis_url(): string;
+
+    /** Artikelnummer aus einer Produkt-URL des Ladens, sonst null */
+    abstract public function nummer_aus_url(string $url): ?string;
+
+    /** Ist die URL eine Listen-/Kategorieseite dieses Ladens? */
+    public function ist_liste(string $url): bool { return false; }
+
+    /** URL einer Produktseite aus der Nummer (falls keine gespeicherte URL vorhanden) */
+    abstract public function produkt_url(string $nummer): string;
+
+    /** Kann das Modul ueberhaupt automatisch abrufen? (eigen/manuell: nein) */
+    public function kann_abrufen(): bool { return true; }
+
+    /** Gehoert die URL zu diesem Laden? */
+    public function erkennt(string $url): bool
+    {
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $basis = strtolower((string) parse_url($this->basis_url(), PHP_URL_HOST));
+        return $host !== '' && ($host === $basis || str_ends_with($host, '.' . preg_replace('/^www\./', '', $basis)));
+    }
+
+    // ------------------------------------------------------------------ Crawler
+    /** Ein Produkt abrufen. Wirft ShopGesperrt / ShopNichtGefunden / RuntimeException. */
+    public function produkt_abrufen(string $nummer, ?string $url = null): array
+    {
+        $url = $url ?: $this->produkt_url($nummer);
+        $html = $this->seite_holen($url);
+        $treffer = null;
+        foreach ($this->html_parsen($html, $url) as $p) {
+            if ($p['nummer'] === $nummer) { $treffer = $p; break; }
+            $treffer ??= $p; // Produktseite ohne Nummer im JSON-LD: erstes Produkt
+        }
+        if (!$treffer || $treffer['preis'] === null) {
+            throw new RuntimeException('Keine Produktdaten auf der Seite gefunden (Seite wird evtl. erst im Browser aufgebaut)');
+        }
+        $treffer['nummer'] = $nummer;
+        $treffer['url'] = $url;
+        return $treffer;
+    }
+
+    /** Alle Produkte einer Listen-/Kategorieseite */
+    public function liste_abrufen(string $url): array
+    {
+        return $this->html_parsen($this->seite_holen($url), $url);
+    }
+
+    /** HTML -> Produkte (JSON-LD und Kacheln) */
+    public function html_parsen(string $html, string $url): array
+    {
+        $produkte = [];
+        foreach (shop_jsonld_produkte($html) as $ld) {
+            $p = $this->produkt_aus_ld($ld, $url);
+            if ($p) { $produkte[$p['nummer']] = $p; }
+        }
+        foreach (shop_html_kacheln($html, $url) as $k) {
+            $p = $this->produkt_aus_kachel($k['href'], $k['text'], $k['label'] ?? '');
+            if ($p && !isset($produkte[$p['nummer']])) { $produkte[$p['nummer']] = $p; }
+        }
+        return array_values($produkte);
+    }
+
+    /** Seite per GET holen; Sperren und Fehler als Exception */
+    protected function seite_holen(string $url): string
+    {
+        if (!shop_robots_erlaubt($url)) {
+            throw new ShopGesperrt('robots.txt des Ladens erlaubt diesen Abruf nicht');
+        }
+        $r = shop_http_get($url);
+        $body = $r['body'];
+        $bot = stripos($body, 'captcha-delivery.com') !== false || stripos($body, 'datadome') !== false
+            || stripos($body, '<TITLE>Access Denied</TITLE>') !== false || stripos($body, 'cf-challenge') !== false;
+        if (in_array($r['status'], [401, 403, 429], true) || $bot) {
+            throw new ShopGesperrt($this->name() . ' sperrt automatische Abrufe (HTTP ' . $r['status'] . ($bot ? ', Bot-Schutz' : '') . ')');
+        }
+        if (in_array($r['status'], [404, 410], true)) { throw new ShopNichtGefunden('Seite nicht gefunden (HTTP ' . $r['status'] . ')'); }
+        if ($r['status'] < 200 || $r['status'] >= 300) { throw new RuntimeException('HTTP ' . $r['status']); }
+        return $body;
+    }
+
+    // ------------------------------------------------------------------ Browser-Import
+    /**
+     * Daten aus dem Lesezeichen (js/preise.js, LESEZEICHEN) -> Produkte.
+     * $d: {url, titel, ld:[{name, sku, gtin, brand, url, price, currency, size}], k:[{href, text, label}], h1, preis_texte:[...]}
+     */
+    public function browser_parsen(array $d): array
+    {
+        $url = (string) ($d['url'] ?? '');
+        $produkte = [];
+        foreach ((array) ($d['ld'] ?? []) as $ld) {
+            if (!is_array($ld)) { continue; }
+            $p = $this->produkt_aus_ld([
+                'name' => $ld['name'] ?? null, 'sku' => $ld['sku'] ?? null, 'gtin' => $ld['gtin'] ?? null,
+                'brand' => $ld['brand'] ?? null, 'url' => $ld['url'] ?? null,
+                'offers' => ['price' => $ld['price'] ?? null, 'priceCurrency' => $ld['currency'] ?? 'CHF'],
+            ], $url, implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? []))));
+            if ($p) { $produkte[$p['nummer']] = $p; }
+        }
+        // Produktseite ohne JSON-LD: Titel + Preistext der Seite
+        $nr = $this->nummer_aus_url($url);
+        if ($nr !== null && !isset($produkte[$nr]) && !empty($d['h1'])) {
+            $text = implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? [])));
+            $preis = shop_preis_aus_text($text);
+            if ($preis !== null) {
+                $name = shop_text((string) $d['h1'], 250);
+                [$menge, $einheit] = shop_packung_parsen($text) ?? shop_packung_parsen($name) ?? [null, null];
+                $produkte[$nr] = $this->produkt($nr, $name, null, $url, $preis, $menge, $einheit);
+            }
+        }
+        foreach ((array) ($d['k'] ?? []) as $k) {
+            if (!is_array($k)) { continue; }
+            $p = $this->produkt_aus_kachel((string) ($k['href'] ?? ''), (string) ($k['text'] ?? ''), (string) ($k['label'] ?? ''));
+            if ($p && !isset($produkte[$p['nummer']])) { $produkte[$p['nummer']] = $p; }
+        }
+        return array_values($produkte);
+    }
+
+    // ------------------------------------------------------------------ Parser (ueberschreibbar)
+    /** schema.org Product -> Produkt. $zusatz: weiterer Text (z.B. «3 Liter») fuer die Packungsgroesse */
+    protected function produkt_aus_ld(array $ld, string $seitenUrl, string $zusatz = ''): ?array
+    {
+        $name = shop_text((string) ($ld['name'] ?? ''), 250);
+        if ($name === '') { return null; }
+        $url = is_string($ld['url'] ?? null) && $ld['url'] !== '' ? $ld['url'] : $seitenUrl;
+        $nr = $this->nummer_aus_url($url) ?? $this->nummer_aus_url($seitenUrl);
+        if ($nr === null) { return null; }
+        $angebot = $ld['offers'] ?? [];
+        if (isset($angebot[0])) { $angebot = $angebot[0]; }
+        if (isset($angebot['offers'][0])) { $angebot = $angebot['offers'][0]; }
+        $preis = $angebot['price'] ?? $angebot['lowPrice'] ?? null;
+        $preis = is_numeric($preis) && (float) $preis > 0 ? round((float) $preis, 2) : null;
+        $marke = $ld['brand'] ?? null;
+        if (is_array($marke)) { $marke = $marke['name'] ?? null; }
+        [$menge, $einheit] = shop_packung_parsen($zusatz) ?? shop_packung_parsen($name) ?? [null, null];
+        $p = $this->produkt($nr, $name, is_string($marke) ? $marke : null, $url, $preis, $menge, $einheit);
+        $gtin = (string) ($ld['gtin'] ?? $ld['gtin13'] ?? '');
+        $p['gtin'] = preg_match('/^\d{8,14}$/', $gtin) ? $gtin : null;
+        return $p;
+    }
+
+    /** Produktkachel einer Listenseite (Link + sichtbarer Text, Teile mit « | » getrennt) */
+    protected function produkt_aus_kachel(string $href, string $text, string $label = ''): ?array
+    {
+        $nr = $this->nummer_aus_url($href);
+        if ($nr === null) { return null; }
+        $preis = shop_preis_aus_text($text);
+        if ($preis === null) { return null; }
+        $name = $this->kachel_name($text, $label);
+        if ($name === '') { return null; }
+        [$menge, $einheit] = shop_packung_parsen($text) ?? shop_packung_parsen($name) ?? [null, null];
+        return $this->produkt($nr, $name, null, $href, $preis, $menge, $einheit);
+    }
+
+    /** Name aus dem Kacheltext: aria-label, sonst laengster Teil ohne Preis/Menge */
+    protected function kachel_name(string $text, string $label): string
+    {
+        if (trim($label) !== '') { return shop_text($label, 250); }
+        $beste = '';
+        foreach (array_map('trim', explode('|', $text)) as $teil) {
+            if ($teil === '' || preg_match('/\d/', $teil) || mb_strlen($teil) < 3) { continue; }
+            if (preg_match('/^(neu|aktion|bio|zur liste|in den warenkorb|zur einkaufsliste|statt)/i', $teil)) { continue; }
+            if (mb_strlen($teil) > mb_strlen($beste)) { $beste = $teil; }
+        }
+        return shop_text($beste, 250);
+    }
+
+    protected function produkt(string $nr, string $name, ?string $marke, ?string $url, ?float $preis, ?float $menge, ?string $einheit): array
+    {
+        return [
+            'nummer' => $nr, 'name' => $name, 'marke' => $marke !== null ? shop_text($marke, 120) : null, 'url' => $url,
+            'packung_menge' => $menge, 'packung_einheit' => $einheit, 'preis' => $preis, 'gtin' => null, 'kategorie' => null,
+        ];
+    }
+
+    /** Fuer die Oberflaeche */
+    public function info(): array
+    {
+        return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen()];
+    }
+}
+
+// ====================================================================== Helfer
+function shop_text(string $s, int $max): string
+{
+    $s = html_entity_decode(strip_tags($s), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $s = trim(preg_replace('/\s+/u', ' ', $s));
+    return mb_substr($s, 0, $max);
+}
+
+function shop_user_agent(): string
+{
+    $url = env('APP_URL');
+    return 'riko-menu/1.0 (Preisabfrage fuer Lagerplanung' . ($url ? '; +' . $url : '') . ')';
+}
+
+/** GET mit ehrlichem User-Agent. -> ['status', 'body'] */
+function shop_http_get(string $url): array
+{
+    if (!preg_match('#^https://#i', $url)) { throw new RuntimeException('Nur https-Adressen'); }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_ENCODING => '',
+        CURLOPT_USERAGENT => shop_user_agent(),
+        CURLOPT_HTTPHEADER => ['Accept: text/html,application/xhtml+xml', 'Accept-Language: de-CH,de;q=0.9'],
+    ]);
+    $body = curl_exec($ch);
+    $err = curl_error($ch);
+    $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    if ($body === false) { throw new RuntimeException('Verbindung fehlgeschlagen: ' . $err); }
+    return ['status' => $status, 'body' => (string) $body];
+}
+
+/** Einfache robots.txt-Pruefung (User-agent: * und riko-menu; Disallow-Praefixe, Allow geht vor). Cache pro Lauf. */
+function shop_robots_erlaubt(string $url): bool
+{
+    static $cache = [];
+    $teile = parse_url($url);
+    $host = strtolower($teile['host'] ?? '');
+    if ($host === '') { return false; }
+    if (!array_key_exists($host, $cache)) {
+        $regeln = null;
+        try {
+            $r = shop_http_get('https://' . $host . '/robots.txt');
+            if ($r['status'] === 200) { $regeln = shop_robots_regeln($r['body']); }
+        } catch (Throwable $e) { /* keine robots.txt erreichbar: Abruf der Seite entscheidet */ }
+        $cache[$host] = $regeln ?? ['allow' => [], 'disallow' => []];
+    }
+    $pfad = ($teile['path'] ?? '/') . (isset($teile['query']) ? '?' . $teile['query'] : '');
+    $treffer = static function (array $muster) use ($pfad): int {
+        $laenge = -1;
+        foreach ($muster as $m) {
+            $re = '#^' . str_replace(['\*', '\$'], ['.*', '$'], preg_quote($m, '#')) . '#';
+            if (preg_match($re, $pfad)) { $laenge = max($laenge, strlen($m)); }
+        }
+        return $laenge;
+    };
+    $d = $treffer($cache[$host]['disallow']);
+    return $d < 0 || $treffer($cache[$host]['allow']) >= $d;
+}
+
+function shop_robots_regeln(string $txt): array
+{
+    $gruppen = [];
+    $agenten = [];
+    $neueGruppe = true;
+    foreach (preg_split('/\r?\n/', $txt) as $zeile) {
+        $zeile = trim(preg_replace('/#.*/', '', $zeile));
+        if (!str_contains($zeile, ':')) { continue; }
+        [$k, $v] = array_map('trim', explode(':', $zeile, 2));
+        $k = strtolower($k);
+        if ($k === 'user-agent') {
+            if ($neueGruppe) { $agenten = []; }
+            $agenten[] = strtolower($v);
+            $neueGruppe = false;
+            continue;
+        }
+        $neueGruppe = true;
+        if (($k === 'disallow' || $k === 'allow') && $v !== '') {
+            foreach ($agenten as $a) { $gruppen[$a][$k][] = $v; }
+        }
+    }
+    $g = $gruppen['riko-menu'] ?? $gruppen['*'] ?? [];
+    return ['allow' => $g['allow'] ?? [], 'disallow' => $g['disallow'] ?? []];
+}
+
+/** Alle schema.org-Produkte aus <script type="application/ld+json"> */
+function shop_jsonld_produkte(string $html): array
+{
+    $erg = [];
+    if (!preg_match_all('#<script[^>]+application/ld\+json[^>]*>(.*?)</script>#is', $html, $m)) { return []; }
+    $sammeln = static function ($x) use (&$sammeln, &$erg): void {
+        if (!is_array($x)) { return; }
+        if (array_is_list($x)) { foreach ($x as $y) { $sammeln($y); } return; }
+        if (isset($x['@graph'])) { $sammeln($x['@graph']); }
+        $typ = $x['@type'] ?? '';
+        if ((is_string($typ) && str_contains($typ, 'Product')) || (is_array($typ) && in_array('Product', $typ, true))) { $erg[] = $x; }
+        if (($x['@type'] ?? '') === 'ItemList') {
+            foreach ((array) ($x['itemListElement'] ?? []) as $el) { $sammeln($el['item'] ?? $el); }
+        }
+    };
+    foreach ($m[1] as $json) {
+        $sammeln(json_decode(trim(html_entity_decode($json, ENT_QUOTES | ENT_HTML5, 'UTF-8')), true));
+    }
+    return $erg;
+}
+
+/** Produktkacheln aus HTML: Links auf Produktseiten mit dem Text ihrer Kachel (serverseitig, falls die Seite fertig gerendert kommt) */
+function shop_html_kacheln(string $html, string $basisUrl): array
+{
+    if (!str_contains($html, 'product') && !str_contains($html, 'produkt')) { return []; }
+    $doc = new DOMDocument();
+    libxml_use_internal_errors(true);
+    $doc->loadHTML('<?xml encoding="utf-8"?>' . $html, LIBXML_NONET | LIBXML_NOWARNING | LIBXML_NOERROR);
+    libxml_clear_errors();
+    $xp = new DOMXPath($doc);
+    $erg = [];
+    $gesehen = [];
+    foreach ($xp->query('//a[@href]') as $a) {
+        /** @var DOMElement $a */
+        $href = shop_url_absolut($a->getAttribute('href'), $basisUrl);
+        if (isset($gesehen[$href]) || !preg_match('~/(p|product|produkt)/[^?#]*\d~', $href)) { continue; }
+        $kachel = $a;
+        for ($i = 0; $i < 6 && $kachel->parentNode instanceof DOMElement; $i++) {
+            $kachel = $kachel->parentNode;
+            $tag = strtolower($kachel->nodeName);
+            $klasse = strtolower($kachel->getAttribute('class'));
+            if ($tag === 'article' || $tag === 'li' || str_contains($klasse, 'tile') || str_contains($klasse, 'product-card')) { break; }
+        }
+        $teile = [];
+        foreach ($xp->query('.//text()', $kachel) as $t) {
+            $s = trim($t->nodeValue);
+            if ($s !== '') { $teile[] = $s; }
+        }
+        $text = implode(' | ', $teile);
+        if (!preg_match('/\d/', $text)) { continue; }
+        $gesehen[$href] = true;
+        $erg[] = ['href' => $href, 'text' => mb_substr($text, 0, 600), 'label' => $kachel instanceof DOMElement ? $kachel->getAttribute('aria-label') : ''];
+    }
+    return $erg;
+}
+
+function shop_url_absolut(string $href, string $basis): string
+{
+    if (preg_match('#^https?://#i', $href)) { return $href; }
+    $b = parse_url($basis);
+    $root = ($b['scheme'] ?? 'https') . '://' . ($b['host'] ?? '');
+    return str_starts_with($href, '/') ? $root . $href : $root . '/' . ltrim($href, './');
+}
+
+/**
+ * Preis aus sichtbarem Text, z.B. «PANETTERIA | Kaisersemmel | 65 g | (CHF 0.85/100 g) | CHF 0.55» -> 0.55.
+ * Grundpreise («/100 g»), Klammern und «statt»-Preise werden ignoriert.
+ */
+function shop_preis_aus_text(string $text): ?float
+{
+    $t = preg_replace('/\([^)]*\)/u', ' ', $text);
+    $t = preg_replace('/(statt|anstatt|vorher|bisher|uvp)\s*:?\s*(chf|fr\.?)?\s*\d+[.,]\d{2}/iu', ' ', $t);
+    $t = preg_replace('/\d+[.,]\d{1,2}\s*(chf)?\s*\/\s*\d*\s*[a-zA-Zäöü]+/u', ' ', $t);
+    $t = preg_replace('/(chf|fr\.?)\s*\d+[.,]\d{1,2}\s*\/\s*\d*\s*[a-zA-Zäöü]+/iu', ' ', $t);
+    if (preg_match('/(?:CHF|Fr\.)\s*(\d{1,4})[.,](\d{2}|-{1,2})(?!\d)/iu', $t, $m)) {
+        return round((float) ($m[1] . '.' . (ctype_digit($m[2]) ? $m[2] : '00')), 2);
+    }
+    if (preg_match('/(?<![\d.,])(\d{1,4})[.,](\d{2})(?![\d%]|\s*(?:%|g|kg|ml|l|cl|dl)\b)/iu', $t, $m)) {
+        return round((float) ($m[1] . '.' . $m[2]), 2);
+    }
+    return null;
+}
+
+/**
+ * Packungsgroesse aus Text -> [menge, basiseinheit (g|ml|Stk)] oder null.
+ * «3 Liter», «3l», «500g», «1.5 kg», «6 x 1.5 l», «4x125g», «10 Stück», «ca. 1 kg»
+ */
+function shop_packung_parsen(string $text): ?array
+{
+    $t = str_replace(',', '.', mb_strtolower($text));
+    $einheiten = ['kg' => ['g', 1000], 'g' => ['g', 1], 'gr' => ['g', 1], 'mg' => ['g', 0.001], 'l' => ['ml', 1000], 'liter' => ['ml', 1000], 'lt' => ['ml', 1000],
+        'dl' => ['ml', 100], 'cl' => ['ml', 10], 'ml' => ['ml', 1], 'stück' => ['Stk', 1], 'stk' => ['Stk', 1], 'stk.' => ['Stk', 1], 'st' => ['Stk', 1], 'pce' => ['Stk', 1], 'pcs' => ['Stk', 1], 'rollen' => ['Stk', 1], 'beutel' => ['Stk', 1], 'eier' => ['Stk', 1]];
+    $muster = implode('|', array_map(static fn ($e) => preg_quote($e, '/'), array_keys($einheiten)));
+    // Vielfache «6 x 1.5 l»
+    if (preg_match('/(\d+)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(' . $muster . ')(?![a-zäöü])/u', $t, $m)) {
+        [$basis, $f] = $einheiten[$m[3]];
+        return [round((float) $m[1] * (float) $m[2] * $f, 3), $basis];
+    }
+    // Grundpreis-Angaben («/100 g») nicht als Packung lesen
+    $t = preg_replace('/\/\s*\d*\s*(' . $muster . ')/u', ' ', $t);
+    if (preg_match('/(?<![\d.])(\d+(?:\.\d+)?)\s*(' . $muster . ')(?![a-zäöü])/u', $t, $m)) {
+        [$basis, $f] = $einheiten[$m[2]];
+        $menge = round((float) $m[1] * $f, 3);
+        return $menge > 0 ? [$menge, $basis] : null;
+    }
+    return null;
+}

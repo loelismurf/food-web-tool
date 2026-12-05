@@ -1,0 +1,448 @@
+// Preise: Laeden, lokal gespeicherte Produkte, Harmonisierung (Artikel <-> Produkte), Browser-Import
+import { S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, istAdmin, zeit, debounce } from './core.js';
+import { mengeText, zahlText } from './mengen.js';
+
+export const chf = (z) => (z === null || z === undefined ? '–' : Number(z).toFixed(2));
+const STATUS_TEXT = {
+  ok: 'aktuell', neu: 'neu', gesperrt: 'gesperrt', keine_daten: 'keine Daten', fehler: 'Fehler', nicht_gefunden: 'nicht gefunden',
+  teilweise: 'teilweise', laeuft: 'läuft',
+};
+const QUELLE_TEXT = { crawler: 'Crawler', browser: 'Browser-Import', manuell: 'von Hand' };
+let SHOPS = null; // [{code, name, farbe, automatisch}]
+
+export async function shopsLaden() {
+  if (!SHOPS) SHOPS = (await api('api/preise.php?aktion=shops')).shops;
+  return SHOPS;
+}
+const shopVon = (code) => SHOPS?.find((s) => s.code === code) || { code, name: code, farbe: '#666' };
+export const shopPill = (code) => { const s = shopVon(code); return `<span class="shop-pill" style="--f:${esc(s.farbe)}">${esc(s.name)}</span>`; };
+const packungText = (p) => (p.packung_menge ? mengeText(p.packung_menge, p.packung_einheit) : '');
+const statusPill = (s) => `<span class="pill status-${esc(s || 'neu')}">${esc(STATUS_TEXT[s] || s || '–')}</span>`;
+const alter = (dt) => {
+  if (!dt) return '';
+  const tage = Math.floor((Date.now() - new Date(dt.replace(' ', 'T') + 'Z')) / 86400000);
+  return tage <= 0 ? 'heute' : tage === 1 ? 'gestern' : `vor ${tage} Tagen`;
+};
+/** Grundpreis «CHF 0.85/100 g» */
+function grundpreis(p) {
+  if (!p.preis || !p.packung_menge) return '';
+  if (p.packung_einheit === 'Stk') return `${chf(p.preis / p.packung_menge)}/Stk`;
+  const basis = p.packung_menge >= 1000 ? 1000 : 100;
+  return `${chf((p.preis / p.packung_menge) * basis)}/${basis === 1000 ? (p.packung_einheit === 'g' ? 'kg' : 'l') : '100 ' + p.packung_einheit}`;
+}
+const produktText = (p) => `${p.marke && !p.name.toLowerCase().includes(p.marke.toLowerCase()) ? esc(p.marke) + ' ' : ''}${esc(p.name)}`;
+
+// ======================================================================= Lesezeichen (Browser-Import)
+// Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat. Liest schema.org-Produkte
+// und Produktkacheln und oeffnet die App mit den Daten im #-Teil der Adresse (geht nicht an den Server des Ladens).
+function lesezeichenQuelle(A) {
+  try {
+    const ld = [];
+    const P = (y) => {
+      if (!y || typeof y !== 'object') return;
+      if (Array.isArray(y)) { y.forEach(P); return; }
+      if (y['@graph']) P(y['@graph']);
+      const t = [].concat(y['@type'] || []).join(' ');
+      if (/Product/.test(t)) {
+        let o = y.offers || {};
+        if (Array.isArray(o)) o = o[0] || {};
+        if (o.offers) o = [].concat(o.offers)[0] || {};
+        ld.push({ name: y.name, sku: y.sku, gtin: y.gtin || y.gtin13, brand: y.brand && (y.brand.name || y.brand), url: y.url, price: o.price ?? o.lowPrice, currency: o.priceCurrency });
+      }
+      if (t === 'ItemList') [].concat(y.itemListElement || []).forEach((e) => P(e.item || e));
+    };
+    document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => { try { P(JSON.parse(s.textContent)); } catch (e) { /* ungueltig */ } });
+    const k = [];
+    const g = new Set();
+    document.querySelectorAll('a[href]').forEach((a) => {
+      const h = a.href.split('#')[0];
+      if (g.has(h) || !/\/(p|product|produkt)\/[^?]*\d/.test(h)) return;
+      const c = a.closest('article,li,[class*="tile"],[class*="product-card"]') || a;
+      const x = (c.innerText || '').replace(/\s*\n\s*/g, ' | ').slice(0, 500);
+      if (!/\d/.test(x)) return;
+      g.add(h);
+      k.push({ href: h, text: x, label: c.getAttribute('aria-label') || '' });
+    });
+    const pt = [...document.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]')].slice(0, 20).map((e) => (e.innerText || '').trim().slice(0, 100)).filter(Boolean);
+    const d = { v: 1, url: location.href.split('#')[0], titel: document.title, h1: (document.querySelector('h1') || {}).innerText || '', ld: ld.slice(0, 100), k: k.slice(0, 400), preis_texte: pt };
+    if (!ld.length && !k.length) { alert('Riko Menüplan: Auf dieser Seite wurden keine Produkte gefunden. Bitte warten, bis die Preise sichtbar sind.'); return; }
+    const b = btoa(unescape(encodeURIComponent(JSON.stringify(d)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    window.open(A + '#/preisimport/' + b, 'riko_import');
+  } catch (e) { alert('Riko Menüplan: ' + e); }
+}
+export function lesezeichenUrl() {
+  const appUrl = location.origin + location.pathname;
+  return 'javascript:' + encodeURIComponent(`(${lesezeichenQuelle.toString()})(${JSON.stringify(appUrl)});void 0`);
+}
+
+function importDekodieren(b) {
+  const s = b.replace(/-/g, '+').replace(/_/g, '/');
+  const roh = atob(s + '='.repeat((4 - (s.length % 4)) % 4));
+  return JSON.parse(decodeURIComponent(escape(roh)));
+}
+
+/** Route #/preisimport/<daten>: Daten vom Lesezeichen speichern und Ergebnis zeigen */
+export async function zeigeImport(code) {
+  app.className = '';
+  app.innerHTML = '<div class="lade"><span class="spinner"></span> Produkte werden übernommen …</div>';
+  let daten;
+  try { daten = importDekodieren(code); } catch { app.innerHTML = '<div class="hinweis fehler">Die Importdaten sind unvollständig. Bitte das Lesezeichen erneut anklicken.</div>'; return; }
+  history.replaceState(null, '', '#/preisimport'); // lange Adresse nicht im Verlauf behalten
+  await shopsLaden();
+  try {
+    const r = await api('api/preise.php?aktion=import', { body: { daten } });
+    SHOPS = null;
+    app.innerHTML = `
+      <div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1>
+        <div class="unter">${shopPill(r.shop.code)} ${esc(daten.titel || daten.url)}</div></div>
+        <div class="aktionen"><a class="btn primaer" href="#/preise">Zur Preisübersicht</a></div></div>
+      <div class="hinweis ok" style="margin-bottom:14px"><div><b>${r.produkte.length} Produkt${r.produkte.length === 1 ? '' : 'e'} gespeichert</b> (${r.neu} neu, ${r.aktualisiert} aktualisiert)${r.zugeordnet ? ` · ${r.zugeordnet} automatisch Artikeln zugeordnet` : ''}.
+        <div class="unter">Du kannst dieses Fenster schliessen und auf der Seite des Ladens weitere Seiten importieren.</div></div></div>
+      <div class="karte tabelle-scroll">${produktTabelle(r.produkte)}</div>`;
+    produktTabelleVerdrahten(app, r.produkte);
+  } catch (e) {
+    app.innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div><p><a href="#/preise">Zur Preisübersicht</a></p>`;
+  }
+}
+
+// ======================================================================= Seite «Preise»
+export async function zeigePreise() {
+  app.className = '';
+  app.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
+  SHOPS = null;
+  const [{ shops, cron }, { artikel: ohne }] = await Promise.all([api('api/preise.php?aktion=shops'), api('api/preise.php?aktion=ohne_zuordnung')]);
+  SHOPS = shops;
+  const admin = istAdmin();
+  const lauf = (l) => (l ? `<div class="unter">Letzter Lauf ${esc(zeit(l.gestartet_at))}: ${statusPill(l.status)} ${l.geprueft} geprüft, ${l.aktualisiert} aktualisiert${l.fehler ? `, ${l.fehler} Fehler` : ''}</div>${l.meldung ? `<div class="unter klein-text">${esc(l.meldung)}</div>` : ''}` : '<div class="unter">Noch kein Lauf</div>');
+  app.innerHTML = `
+    <div class="b-kopf">
+      <div><h1>Preise</h1><div class="unter">Produkte und Preise der Läden. Alles ist lokal gespeichert; Kosten und Bestelllisten rechnen nur damit.</div></div>
+      <div class="aktionen">
+        <button class="btn" id="pr-url">+ Produkt per Link</button>
+        <button class="btn" id="pr-eigen">+ Eigener Preis</button>
+        ${admin ? '<button class="btn primaer" id="pr-lauf">Jetzt aktualisieren</button>' : ''}
+      </div>
+    </div>
+    <div class="shop-raster">${shops.map((s) => `
+      <section class="karte pad shop-karte" style="--f:${esc(s.farbe)}">
+        <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${s.automatisch ? '<span class="pill">täglich automatisch</span>' : '<span class="pill">von Hand</span>'}</div>
+        <div class="shop-zahlen"><div><b>${s.produkte}</b><span>Produkte</span></div><div><b>${s.mit_preis}</b><span>mit Preis</span></div><div><b>${s.zugeordnet}</b><span>zugeordnet</span></div></div>
+        ${s.automatisch ? lauf(s.lauf) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
+        ${s.automatisch ? `<details class="shop-listen"><summary>Listen (${s.listen.length})</summary>
+          <p class="unter">Kategorieseiten, die täglich mitgelesen werden – liefern viele Produkte auf einmal.</p>
+          ${s.listen.map((l) => `<div class="liste-zeile"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name || l.url)}</a> ${l.status ? statusPill(l.status) : ''} <span class="unter">${l.produkte} Prod.${l.geprueft_at ? ', ' + esc(alter(l.geprueft_at)) : ''}</span>${admin ? ` <button class="mini" data-liste-weg="${l.id}" title="Entfernen">×</button>` : ''}${l.meldung ? `<div class="unter klein-text">${esc(l.meldung)}</div>` : ''}</div>`).join('') || '<div class="unter">Keine.</div>'}
+          ${admin ? `<div class="zeile-flex" style="margin-top:6px"><input class="eingabe" data-liste-url="${esc(s.code)}" placeholder="${esc(s.basis_url)}/…" style="flex:1"><button class="btn klein" data-liste-neu="${esc(s.code)}">Hinzufügen</button></div>` : ''}
+        </details>` : ''}
+      </section>`).join('')}
+    </div>
+    <section class="karte pad" style="margin-top:16px">
+      <h2>Lesezeichen «Preis → Riko»</h2>
+      <p class="unter">Manche Läden sperren automatische Abrufe (z.B. Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
+      <div class="zeile-flex"><a class="btn lesezeichen" id="pr-lz" href="#" title="In die Lesezeichenleiste ziehen">🛒 Preis → Riko</a>
+        <span class="unter">← in die Lesezeichenleiste ziehen (Ctrl+Shift+B blendet sie ein)</span></div>
+      <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'} Eingerichtet wird er als Cronjob auf dem Server (siehe README).</p>
+    </section>
+    ${ohne.length ? `<section class="karte pad" style="margin-top:16px">
+      <div class="zeile-flex"><h2 style="margin:0">Artikel ohne Produkt (${ohne.length})</h2><span class="spacer"></span><button class="btn klein" id="pr-auto">Automatisch zuordnen</button></div>
+      <p class="unter">Für diese Artikel ist noch kein Produkt eines Ladens hinterlegt – ihre Kosten fehlen. Meistverwendete zuerst.</p>
+      <div class="ohne-liste">${ohne.slice(0, 60).map((a) => `<button class="chip" data-zuordnen="${a.id}">${esc(a.name)}${a.verwendet ? ` <span class="unter">${a.verwendet}×</span>` : ''}</button>`).join('')}</div>
+    </section>` : ''}
+    <section style="margin-top:16px">
+      <div class="zeile-flex" style="margin-bottom:10px">
+        <input class="eingabe suche" id="pr-q" placeholder="Produkte suchen …" style="flex:1">
+        <select class="eingabe" id="pr-shop" style="width:auto"><option value="">Alle Läden</option>${shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join('')}</select>
+        <label class="check"><input type="checkbox" id="pr-ohne"> nur ohne Artikel</label>
+      </div>
+      <div class="karte tabelle-scroll" id="pr-tabelle"><div class="lade"><span class="spinner"></span></div></div>
+    </section>`;
+
+  $('#pr-lz').href = lesezeichenUrl();
+  $('#pr-lz').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf der Seite des Ladens anklicken.', '', 6000); };
+  $('#pr-url').onclick = () => produktPerUrl().then((p) => p && zeigePreise());
+  $('#pr-eigen').onclick = () => produktDialog(null).then((p) => p && zeigePreise());
+  if ($('#pr-lauf')) {
+    $('#pr-lauf').onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      spinnerBtn(btn, true);
+      try {
+        const r = await api('api/preise.php?aktion=aktualisieren', { body: {} });
+        const teile = Object.entries(r.ergebnis).filter(([k]) => k !== '_zuordnung').map(([k, z]) => `${shopVon(k).name}: ${STATUS_TEXT[z.status] || z.status}, ${z.aktualisiert} aktualisiert`);
+        toast(teile.join(' · '), 'ok', 8000);
+        zeigePreise();
+      } catch (e) { toast(e.message, 'fehler', 7000); spinnerBtn(btn, false); }
+    };
+  }
+  $$('[data-liste-neu]').forEach((b) => {
+    b.onclick = async () => {
+      const inp = $(`[data-liste-url="${b.dataset.listeNeu}"]`);
+      try { await api('api/preise.php?aktion=liste_speichern', { body: { url: inp.value } }); toast('Liste hinzugefügt – sie wird beim nächsten Lauf gelesen', 'ok'); zeigePreise(); }
+      catch (e) { toast(e.message, 'fehler', 6000); }
+    };
+  });
+  $$('[data-liste-weg]').forEach((b) => {
+    b.onclick = async () => {
+      if (!(await bestaetigen('Liste entfernen', 'Diese Liste nicht mehr täglich lesen? Bereits gespeicherte Produkte bleiben.', 'Entfernen', 'gefahr'))) return;
+      await api('api/preise.php?aktion=liste_loeschen', { body: { id: Number(b.dataset.listeWeg) } });
+      zeigePreise();
+    };
+  });
+  if ($('#pr-auto')) {
+    $('#pr-auto').onclick = async () => {
+      const r = await api('api/preise.php?aktion=auto_zuordnen', { body: {} });
+      toast(r.neu ? `${r.neu} Zuordnungen gefunden` : 'Keine neuen Treffer – bitte von Hand zuordnen', r.neu ? 'ok' : '');
+      zeigePreise();
+    };
+  }
+  $$('[data-zuordnen]').forEach((b) => {
+    b.onclick = async () => { await artikelZuordnenDialog({ id: Number(b.dataset.zuordnen), name: b.firstChild.textContent }); zeigePreise(); };
+  });
+
+  const laden = debounce(async () => {
+    const q = $('#pr-q').value.trim();
+    const r = await api(`api/preise.php?aktion=produkte&limit=300&q=${encodeURIComponent(q)}&shop=${encodeURIComponent($('#pr-shop').value)}${$('#pr-ohne').checked ? '&ohne=1' : ''}`);
+    $('#pr-tabelle').innerHTML = r.produkte.length ? produktTabelle(r.produkte, true) : '<div class="leer">Keine Produkte gefunden.</div>';
+    produktTabelleVerdrahten($('#pr-tabelle'), r.produkte, laden);
+  }, 200);
+  $('#pr-q').oninput = laden;
+  $('#pr-shop').onchange = laden;
+  $('#pr-ohne').onchange = laden;
+  laden();
+}
+
+function produktTabelle(produkte, mitArtikel = false) {
+  return `<table class="admin-tabelle produkt-tabelle">
+    <thead><tr><th>Laden</th><th>Produkt</th><th class="r">Packung</th><th class="r">Preis</th><th>Stand</th>${mitArtikel ? '<th>Artikel</th>' : ''}</tr></thead>
+    <tbody>${produkte.map((p) => `<tr data-produkt="${p.id}">
+      <td>${shopPill(p.shop)}</td>
+      <td>${produktText(p)}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter" title="Beim Laden öffnen">↗</a>` : ''}<div class="unter">${esc(p.nummer)}</div></td>
+      <td class="r nowrap">${esc(packungText(p))}<div class="unter">${esc(grundpreis(p))}</div></td>
+      <td class="r nowrap"><b>${chf(p.preis)}</b></td>
+      <td>${p.status !== 'ok' ? statusPill(p.status) + ' ' : ''}<span class="unter">${p.preis_at ? esc(alter(p.preis_at)) + ' · ' + esc(QUELLE_TEXT[p.quelle] || p.quelle) : ''}</span></td>
+      ${mitArtikel ? `<td>${p.artikel ? esc(p.artikel) : '<span class="unter">–</span>'}</td>` : ''}
+    </tr>`).join('')}</tbody></table>`;
+}
+
+function produktTabelleVerdrahten(root, produkte, nachher) {
+  $$('tr[data-produkt]', root).forEach((tr) => {
+    tr.onclick = async (e) => {
+      if (e.target.closest('a')) return;
+      const p = produkte.find((x) => x.id === Number(tr.dataset.produkt));
+      if (await produktDialog(p)) nachher?.();
+    };
+  });
+}
+
+// ======================================================================= Produkt-Dialoge
+/** Produkt ueber Link eines Ladens hinzufuegen. ziel: {artikel_id|artikel_name} ordnet direkt zu. -> Produkt|null */
+export async function produktPerUrl(ziel = {}) {
+  await shopsLaden();
+  return modal({
+    titel: 'Produkt per Link',
+    inhalt: `<div class="feld"><label>Link zur Produktseite</label><input class="eingabe" id="pu-url" placeholder="https://www.coop.ch/de/…/p/6495669" autofocus></div>
+      <p class="unter">Coop (…/p/Nummer), Migros (…/product/Nummer) oder Aldi (…/produkt/…-Nummer). Der Preis wird sofort abgefragt; sperrt der Laden das, bleibt das Produkt gespeichert und der Preis kommt per Lesezeichen oder von Hand.</p>`,
+    knoepfe: [
+      { text: 'Abbrechen', wert: null },
+      {
+        text: 'Hinzufügen', klasse: 'primaer', aktion: async (el) => {
+          const r = await api('api/preise.php?aktion=produkt_url', { body: { url: $('#pu-url', el).value, ...ziel } });
+          if (r.abruf === 'ok') toast(`✓ ${r.produkt.name}: CHF ${chf(r.produkt.preis)}`, 'ok');
+          else toast(`Gespeichert, aber kein Preis abrufbar: ${r.meldung}. Preis bitte per Lesezeichen oder von Hand ergänzen.`, '', 9000);
+          return r.produkt;
+        },
+      },
+    ],
+  }).versprechen;
+}
+
+/** Produkt bearbeiten / neues eigenes Produkt. ziel: {artikel_id|artikel_name, name} -> Produkt|true|null */
+export async function produktDialog(p, ziel = {}) {
+  await shopsLaden();
+  const neu = !p;
+  const d = p || { shop: 'eigen', name: ziel.name || '', marke: '', preis: null, packung_menge: null, packung_einheit: 'g', url: '' };
+  const verlauf = neu ? null : await api('api/preise.php?aktion=produkt&id=' + p.id);
+  const m = modal({
+    titel: neu ? 'Eigener Preis' : `${shopPill(d.shop)} ${esc(d.name)}`,
+    inhalt: `
+      ${neu ? `<div class="feld"><label>Laden</label><select class="eingabe" id="pd-shop">${SHOPS.map((s) => `<option value="${esc(s.code)}" ${s.code === d.shop ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <span class="hilfe">«Eigener Laden» für Bäckerei, Metzgerei, Grosshandel … Für Coop/Migros/Aldi besser «Produkt per Link».</span></div>` : ''}
+      ${!neu && d.status !== 'ok' && d.meldung ? `<div class="hinweis warn" style="margin-bottom:12px">${statusPill(d.status)} ${esc(d.meldung)}</div>` : ''}
+      <div class="raster-2">
+        <div class="feld"><label>Produktname</label><input class="eingabe" id="pd-name" value="${esc(d.name)}"></div>
+        <div class="feld"><label>Marke (optional)</label><input class="eingabe" id="pd-marke" value="${esc(d.marke || '')}"></div>
+      </div>
+      <div class="raster-3">
+        <div class="feld"><label>Preis CHF</label><input class="eingabe r" id="pd-preis" inputmode="decimal" value="${d.preis ?? ''}"></div>
+        <div class="feld"><label>Packungsgrösse</label><input class="eingabe r" id="pd-menge" inputmode="decimal" value="${d.packung_menge ?? ''}"></div>
+        <div class="feld"><label>Einheit</label><select class="eingabe" id="pd-einheit">${['g', 'ml', 'Stk'].map((e) => `<option ${e === (d.packung_einheit || 'g') ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
+      </div>
+      <div class="feld"><label>Link (optional)</label><input class="eingabe" id="pd-url" value="${esc(d.url || '')}" placeholder="https://…"></div>
+      ${verlauf ? `<p class="unter">Nr. ${esc(d.nummer)} · ${d.preis_at ? 'Preis vom ' + esc(zeit(d.preis_at)) + ' (' + esc(QUELLE_TEXT[d.quelle] || d.quelle) + ')' : 'noch kein Preis'}${verlauf.artikel.length ? ' · zugeordnet zu ' + verlauf.artikel.map((a) => esc(a.name)).join(', ') : ''}</p>
+        ${verlauf.verlauf.length > 1 ? `<details><summary>Preisverlauf (${verlauf.verlauf.length})</summary><table class="mengen-tabelle"><tbody>${verlauf.verlauf.map((v) => `<tr><td>${esc(v.datum)}</td><td class="r">${chf(v.preis)}</td><td class="unter">${esc(QUELLE_TEXT[v.quelle] || v.quelle)}</td></tr>`).join('')}</tbody></table></details>` : ''}` : ''}`,
+    links: neu ? [] : [
+      ...(istAdmin() ? [{ text: 'Löschen', klasse: 'gefahr', aktion: async () => {
+        if (!(await bestaetigen('Produkt löschen', `«${esc(d.name)}» samt Preisverlauf und Zuordnungen löschen?`, 'Löschen', 'gefahr'))) return false;
+        await api('api/preise.php?aktion=produkt_loeschen', { body: { id: d.id } });
+        return true;
+      } }] : []),
+      ...(SHOPS.find((s) => s.code === d.shop)?.automatisch ? [{ text: 'Jetzt abrufen', aktion: async () => {
+        const r = await api('api/preise.php?aktion=produkt_abrufen', { body: { id: d.id } });
+        toast(r.abruf === 'ok' ? `✓ CHF ${chf(r.produkt.preis)}` : r.meldung, r.abruf === 'ok' ? 'ok' : 'fehler', 7000);
+        return r.abruf === 'ok' ? r.produkt : false;
+      } }] : []),
+    ],
+    knoepfe: [
+      { text: 'Abbrechen', wert: null },
+      {
+        text: 'Speichern', klasse: 'primaer', aktion: async (el) => {
+          const r = await api('api/preise.php?aktion=produkt_speichern', { body: {
+            id: d.id, shop: neu ? $('#pd-shop', el).value : d.shop, name: $('#pd-name', el).value, marke: $('#pd-marke', el).value,
+            preis: $('#pd-preis', el).value, packung_menge: $('#pd-menge', el).value, packung_einheit: $('#pd-einheit', el).value, url: $('#pd-url', el).value, ...ziel,
+          } });
+          toast('Gespeichert', 'ok');
+          return r.produkt;
+        },
+      },
+    ],
+  });
+  return m.versprechen;
+}
+
+// ======================================================================= Zuordnung (Harmonisierung)
+/**
+ * Dialog: welche Produkte gehoeren zu diesem Artikel? a: {id} oder {name} (legt den Artikel beim ersten Zuordnen an).
+ * Promise wird beim Schliessen aufgeloest.
+ */
+export async function artikelZuordnenDialog(a) {
+  await shopsLaden();
+  let artikelId = a.id || null;
+  let daten = artikelId ? await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId) : null;
+  let suche = '';
+  const ziel = () => (artikelId ? { artikel_id: artikelId } : { artikel_name: a.name, einheit: a.einheit || '' });
+  const name = daten?.artikel.name || a.name;
+  const m = modal({
+    breit: true,
+    titel: `Produkte für «${esc(name)}»`,
+    inhalt: `<p class="unter" style="margin-top:0">Ein Artikel kann pro Laden ein oder mehrere Produkte haben. Die Kostenrechnung nimmt das bevorzugte (★), sonst das günstigste.</p>
+      <div id="za-inhalt"></div>`,
+    knoepfe: [{ text: 'Fertig', klasse: 'primaer', wert: true }],
+  });
+  const el = m.el;
+
+  async function neuLaden() {
+    if (artikelId) daten = await api(`api/preise.php?aktion=zuordnung&artikel_id=${artikelId}${suche ? '&q=' + encodeURIComponent(suche) : ''}`);
+    rendern();
+  }
+  async function zuordnen(produktId, art, bevorzugt = false) {
+    daten = await api('api/preise.php?aktion=zuordnen', { body: { ...ziel(), produkt_id: produktId, art, bevorzugt } });
+    artikelId = daten.artikel.id;
+    if (suche) await neuLaden(); else rendern();
+  }
+  function rendern() {
+    const zu = daten?.zuordnungen || [];
+    const vor = daten?.vorschlaege || [];
+    $('#za-inhalt', el).innerHTML = `
+      <h3>Zugeordnet</h3>
+      ${zu.length ? `<div class="za-liste">${zu.map((p) => `<div class="za-zeile">
+          ${shopPill(p.shop)}
+          <div class="za-name">${produktText(p)} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter">↗</a>` : ''}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · ${p.art === 'auto' ? 'automatisch' : 'von Hand'}${p.status !== 'ok' ? ' · ' + statusPill(p.status) : ''}</div></div>
+          <b class="nowrap">${chf(p.preis)}</b>
+          <button class="mini stern ${p.bevorzugt ? 'an' : ''}" data-stern="${p.id}" title="Bevorzugt in diesem Laden">★</button>
+          <button class="mini" data-prod="${p.id}" title="Preis bearbeiten">✎</button>
+          <button class="mini" data-weg="${p.id}" data-art="${p.art}" title="${p.art === 'auto' ? 'Falscher Treffer – ablehnen' : 'Entfernen'}">×</button>
+        </div>`).join('')}</div>` : '<div class="unter leer-klein">Noch kein Produkt – die Kosten dieses Artikels fehlen.</div>'}
+      <div class="raster-2" style="margin-top:10px">
+        <div class="feld"><label>Gewicht pro Stück (g, optional)</label><input class="eingabe r" id="za-gstk" inputmode="decimal" value="${daten?.artikel.g_pro_stk ?? ''}" placeholder="z.B. 500 für einen Zopf" ${artikelId ? '' : 'disabled'}>
+          <span class="hilfe">Rechnet «Stk» im Rezept in g/ml der Packung um (und umgekehrt).</span></div>
+      </div>
+      <h3>Vorschläge aus dem Preisspeicher</h3>
+      <input class="eingabe" id="za-suche" placeholder="Anders suchen, z.B. «Butterzopf» …" value="${esc(suche)}">
+      <div class="za-liste" style="margin-top:8px">${vor.length ? vor.map((p) => `<div class="za-zeile">
+          ${shopPill(p.shop)}
+          <div class="za-name">${produktText(p)} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter">↗</a>` : ''}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · Übereinstimmung ${Math.round(p.punkte * 100)}%</div></div>
+          <b class="nowrap">${chf(p.preis)}</b>
+          <button class="btn klein" data-dazu="${p.id}">Zuordnen</button>
+        </div>`).join('') : '<div class="unter leer-klein">Keine passenden Produkte im Speicher. Produkt per Link hinzufügen, mit dem Lesezeichen eine Seite des Ladens importieren oder den Preis von Hand erfassen.</div>'}</div>
+      <div class="zeile-flex" style="margin-top:12px">
+        <button class="btn klein" id="za-url">+ Produkt per Link</button>
+        <button class="btn klein" id="za-eigen">+ Eigener Preis</button>
+      </div>`;
+    $$('[data-dazu]', el).forEach((b) => { b.onclick = () => zuordnen(Number(b.dataset.dazu), 'manuell').catch((e) => toast(e.message, 'fehler')); });
+    $$('[data-weg]', el).forEach((b) => { b.onclick = () => zuordnen(Number(b.dataset.weg), b.dataset.art === 'auto' ? 'abgelehnt' : 'entfernen').catch((e) => toast(e.message, 'fehler')); });
+    $$('[data-stern]', el).forEach((b) => { b.onclick = () => zuordnen(Number(b.dataset.stern), 'manuell', !b.classList.contains('an')).catch((e) => toast(e.message, 'fehler')); });
+    $$('[data-prod]', el).forEach((b) => { b.onclick = async () => { const p = zu.find((x) => x.id === Number(b.dataset.prod)); if (await produktDialog(p)) await neuLaden(); }; });
+    const s = $('#za-suche', el);
+    s.oninput = debounce(async () => {
+      suche = s.value.trim();
+      if (!artikelId) {
+        // Artikel existiert noch nicht: Produkte direkt suchen
+        const r = await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(suche || a.name));
+        daten = { ...(daten || {}), zuordnungen: daten?.zuordnungen || [], vorschlaege: r.produkte.map((p) => ({ ...p, punkte: 1 })) };
+        rendern();
+      } else { await neuLaden(); }
+      const s2 = $('#za-suche', el); s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length);
+    }, 300);
+    const g = $('#za-gstk', el);
+    g.onchange = async () => {
+      try { await api('api/preise.php?aktion=g_pro_stk', { body: { artikel_id: artikelId, g_pro_stk: g.value } }); toast('Gewicht pro Stück gespeichert', 'ok', 2000); }
+      catch (e) { toast(e.message, 'fehler'); }
+    };
+    $('#za-url', el).onclick = async () => {
+      const p = await produktPerUrl(ziel());
+      if (p) { if (!artikelId) await artikelNachZuordnungFinden(); await neuLaden(); }
+    };
+    $('#za-eigen', el).onclick = async () => {
+      const p = await produktDialog(null, { ...ziel(), name });
+      if (p) { if (!artikelId) await artikelNachZuordnungFinden(); await neuLaden(); }
+    };
+  }
+  async function artikelNachZuordnungFinden() {
+    const r = await api('api/preise.php?aktion=status&namen=' + encodeURIComponent(a.name));
+    artikelId = r.status[a.name.toLowerCase()]?.artikel_id || null;
+  }
+  if (!daten) {
+    // Artikel noch unbekannt (neue Zutat): Status nachschlagen, sonst Vorschlaege per Produktsuche
+    await artikelNachZuordnungFinden();
+    if (artikelId) daten = await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId);
+    else daten = { artikel: { name: a.name }, zuordnungen: [], vorschlaege: (await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(a.name))).produkte.map((p) => ({ ...p, punkte: 1 })) };
+  }
+  rendern();
+  return m.versprechen;
+}
+
+// ======================================================================= Preis-Badges in Zeilen (Rezept, Mahlzeit)
+/**
+ * Fuegt in jede Zeile (zeilenSel) einen Knopf mit dem Preisstatus ein (Platzhalter .preis-badge muss existieren).
+ * Klick oeffnet die Zuordnung. Wird nach Aenderungen erneut aufgerufen.
+ */
+export async function preisBadges(root, zeilenSel) {
+  const zeilen = $$(zeilenSel, root);
+  const namen = [...new Set(zeilen.map((z) => $('[data-f=name]', z)?.value.trim()).filter(Boolean))];
+  let status = {};
+  if (namen.length) {
+    try { status = (await api('api/preise.php?aktion=status&namen=' + encodeURIComponent(namen.join('|')))).status; } catch { return; }
+  }
+  zeilen.forEach((z) => {
+    const b = $('.preis-badge', z);
+    if (!b) return;
+    const name = $('[data-f=name]', z)?.value.trim();
+    const s = name ? status[name.toLowerCase()] : null;
+    b.hidden = !name;
+    if (!s || !s.zuordnungen) {
+      b.className = 'preis-badge fehlt';
+      b.textContent = 'CHF ?';
+      b.title = 'Kein Produkt/Preis – klicken zum Zuordnen';
+    } else {
+      const g = s.produkte.find((p) => p.preis !== null);
+      b.className = 'preis-badge ' + (s.mit_preis ? 'ok' : 'fehlt');
+      b.textContent = s.mit_preis ? 'CHF ✓' : 'CHF ?';
+      b.title = s.produkte.map((p) => `${shopVon(p.shop).name}: ${p.name} ${p.packung_menge ? mengeText(p.packung_menge, p.packung_einheit) : ''} – ${chf(p.preis)}`).join('\n') + (g ? '' : '\nnoch ohne Preis');
+    }
+    b.onclick = async (e) => {
+      e.preventDefault();
+      await artikelZuordnenDialog({ id: s?.artikel_id || null, name, einheit: $('[data-f=einheit]', z)?.value.trim() });
+      preisBadges(root, zeilenSel);
+    };
+  });
+}
+
+export { zahlText };
