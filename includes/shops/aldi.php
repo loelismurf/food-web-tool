@@ -7,7 +7,9 @@
  *
  * Kacheltext: «PANETTERIA | Kaisersemmel | 65 g | (CHF 0.85/100 g) | CHF 0.55»
  * Produktseiten haben JSON-LD «Product» mit Preis.
- * Stand Dez 2026: Akamai sperrt einfache Abrufe (403); im Browser geht es.
+ * Full Sync (Server): Sitemap /de/sitemap_products.xml (~2900 Produkte, Name aus der URL) und alle
+ * Kategorieseiten aus der Navigation inkl. Seitenumbruch (?page=2, laut robots.txt erlaubt) mit Preisen.
+ * Stand Dez 2026: Akamai sperrt manche Clients (z.B. curl auf der Kommandozeile) mit 403, PHP-cURL geht.
  */
 
 declare(strict_types=1);
@@ -33,6 +35,23 @@ final class ShopAldi extends ShopModul
     public function produkt_url(string $nummer): string
     {
         return 'https://www.aldi-suisse.ch/de/produkt/' . rawurlencode($nummer);
+    }
+
+    public function sync_start(): array
+    {
+        return [['https://www.aldi-suisse.ch/de/sitemap_products.xml', 'sitemap'], ['https://www.aldi-suisse.ch/de/produkte', 'liste']];
+    }
+
+    /** Nur deutsche Seiten, keine Suche */
+    public function sync_url_erlaubt(string $url): bool
+    {
+        $pfad = (string) parse_url($url, PHP_URL_PATH);
+        return $this->erkennt($url) && (bool) preg_match('#^/de(/|$)#', $pfad) && !preg_match('#/(suche|search)#', $url);
+    }
+
+    public function sync_hinweis(): string
+    {
+        return 'Liest die Produkt-Sitemap und alle Kategorieseiten mit Seitenumbruch. Die Kategorien werden danach täglich aktualisiert.';
     }
 
     /** Erster Teil in Grossbuchstaben = Marke, zweiter = Produktname */

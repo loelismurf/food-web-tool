@@ -1,8 +1,8 @@
 <?php
 /**
- * Nur Admins:
- * GET  ?aktion=users
- * POST ?aktion=user_speichern  {id?, username, name, email, role, aktiv, passwort?}
+ * Nur Systemadmins (Admin-Bereich «Benutzer»):
+ * GET  ?aktion=users           -> alle Konten mit Organisationen
+ * POST ?aktion=user_speichern  {id?, username, name, email, role, aktiv, passwort?, orgs?: [{id, rolle}]}
  * POST ?aktion=user_loeschen   {id}
  */
 
@@ -14,10 +14,16 @@ $aktion = $_GET['aktion'] ?? '';
 $admin = api_admin();
 
 if ($aktion === 'users') {
+    $orgs = [];
+    foreach (db_alle('SELECT om.user_id, om.org_id, om.rolle, o.name FROM org_mitglieder om JOIN organisationen o ON o.id = om.org_id ORDER BY o.name') as $o) {
+        $orgs[(int) $o['user_id']][] = ['id' => (int) $o['org_id'], 'name' => $o['name'], 'rolle' => $o['rolle']];
+    }
     json_antwort(['users' => array_map(static fn ($u) => [
         'id' => (int) $u['id'], 'username' => $u['username'], 'name' => $u['display_name'], 'email' => $u['email'],
         'role' => $u['role'], 'aktiv' => (bool) $u['aktiv'], 'last_login' => $u['last_login'], 'plaene' => (int) $u['plaene'],
-    ], db_alle('SELECT u.*, (SELECT COUNT(*) FROM plan_mitglieder pm WHERE pm.user_id = u.id) AS plaene FROM users u ORDER BY u.display_name, u.username'))]);
+        'orgs' => $orgs[(int) $u['id']] ?? [],
+    ], db_alle('SELECT u.*, (SELECT COUNT(*) FROM plan_mitglieder pm WHERE pm.user_id = u.id) AS plaene FROM users u ORDER BY u.display_name, u.username')),
+        'alle_orgs' => array_map(static fn ($o) => ['id' => (int) $o['id'], 'name' => $o['name']], db_alle('SELECT id, name FROM organisationen ORDER BY name'))]);
 }
 
 if ($aktion === 'user_speichern') {
@@ -36,15 +42,38 @@ if ($aktion === 'user_speichern') {
     if (db_wert('SELECT 1 FROM users WHERE username = ? AND id <> ?', [$username, $id ?? 0])) { fehler('Benutzername ist bereits vergeben', 409); }
     if ($id === $admin['id'] && ($role !== 'admin' || !$aktiv)) { fehler('Du kannst dir die Admin-Rechte nicht selbst entziehen'); }
 
-    if ($id) {
-        db_exec('UPDATE users SET username = ?, display_name = ?, email = ?, role = ?, aktiv = ? WHERE id = ?', [$username, $name, $email, $role, $aktiv, $id]);
-        if ($pw !== '') { db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pw, PASSWORD_DEFAULT), $id]); }
-    } else {
-        if ($pw === '') { fehler('Für neue Benutzer ist ein Passwort nötig'); }
-        db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, created_at) VALUES (?,?,?,?,?,?,?)',
-            [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, $role, $aktiv, jetzt()]);
-        $id = db_id();
+    if (!$id && $pw === '') { fehler('Für neue Benutzer ist ein Passwort nötig'); }
+    $orgs = null;
+    if (isset($e['orgs']) && is_array($e['orgs'])) {
+        $orgs = [];
+        foreach ($e['orgs'] as $o) {
+            $oid = (int) ($o['id'] ?? 0);
+            if ($oid && db_wert('SELECT 1 FROM organisationen WHERE id = ?', [$oid])) { $orgs[$oid] = ($o['rolle'] ?? '') === 'admin' ? 'admin' : 'mitglied'; }
+        }
     }
+    $id = db_transaktion(static function () use ($id, $username, $name, $email, $role, $aktiv, $pw, $orgs) {
+        if ($id) {
+            db_exec('UPDATE users SET username = ?, display_name = ?, email = ?, role = ?, aktiv = ? WHERE id = ?', [$username, $name, $email, $role, $aktiv, $id]);
+            if ($pw !== '') { db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pw, PASSWORD_DEFAULT), $id]); }
+        } else {
+            db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, created_at) VALUES (?,?,?,?,?,?,?)',
+                [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, $role, $aktiv, jetzt()]);
+            $id = db_id();
+        }
+        if ($orgs !== null) {
+            $betroffen = array_unique(array_merge(array_keys($orgs), array_map('intval', array_column(db_alle('SELECT org_id FROM org_mitglieder WHERE user_id = ?', [$id]), 'org_id'))));
+            db_exec('DELETE FROM org_mitglieder WHERE user_id = ?', [$id]);
+            foreach ($orgs as $oid => $rolle) {
+                db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$oid, $id, $rolle, jetzt()]);
+            }
+            foreach ($betroffen as $oid) {
+                if (!db_wert("SELECT 1 FROM org_mitglieder WHERE org_id = ? AND rolle = 'admin'", [$oid])) {
+                    throw new AppFehler('«' . db_wert('SELECT name FROM organisationen WHERE id = ?', [$oid]) . '» hätte danach keinen Admin mehr');
+                }
+            }
+        }
+        return $id;
+    });
     verlauf(null, $admin['id'], 'user_gespeichert', ['id' => $id, 'username' => $username]);
     json_antwort(['ok' => true, 'id' => $id]);
 }
@@ -58,6 +87,11 @@ if ($aktion === 'user_loeschen') {
                          WHERE NOT EXISTS (SELECT 1 FROM plan_mitglieder x WHERE x.plan_id = p.id AND x.rolle = 'manager' AND x.user_id <> ?)", [$id, $id]);
     if ($verwaist) {
         fehler('Die Person ist einzige Verantwortliche in: ' . implode(', ', array_column($verwaist, 'name')) . '. Zuerst eine andere Person als verantwortlich eintragen oder das Konto nur deaktivieren.', 409);
+    }
+    $orgOhneAdmin = db_alle("SELECT o.name FROM organisationen o JOIN org_mitglieder om ON om.org_id = o.id AND om.user_id = ? AND om.rolle = 'admin'
+                             WHERE NOT EXISTS (SELECT 1 FROM org_mitglieder x WHERE x.org_id = o.id AND x.rolle = 'admin' AND x.user_id <> ?)", [$id, $id]);
+    if ($orgOhneAdmin) {
+        fehler('Die Person ist einziger Admin von: ' . implode(', ', array_column($orgOhneAdmin, 'name')) . '. Zuerst eine andere Person zum Admin machen.', 409);
     }
     db_exec('DELETE FROM users WHERE id = ?', [$id]);
     verlauf(null, $admin['id'], 'user_geloescht', ['id' => $id]);

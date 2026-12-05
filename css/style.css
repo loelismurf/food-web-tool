@@ -516,3 +516,18 @@ select.eingabe.wp-woche { width: auto; padding: 6px 8px; }
 }
 .preis-badge[hidden] { display: inline-block; visibility: hidden; }
 .rezept-kosten { margin: 10px 0 0; }
+
+/* ---------- Admin › Crawler, Organisation */
+.crawler-karte { border-top: 4px solid var(--f); margin-bottom: 16px; }
+.shop-zahlen.vier { grid-template-columns: repeat(4, 1fr); }
+.sync-box { background: var(--hg); border: 1px solid var(--rand-2); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+.sync-box .balken { margin-top: 10px; }
+.warteschlange { max-height: 320px; overflow-y: auto; border-top: 1px solid var(--rand-2); }
+.warteschlange .liste-zeile { word-break: normal; gap: 6px; }
+.pill.status-laeuft { background: var(--gruen-hell); color: var(--gruen); }
+.pill.status-pausiert, .pill.status-besetzt, .pill.status-offen, .pill.status-leer, .pill.status-ungeprueft { background: var(--gelb-hell); color: var(--gelb); }
+.pill.status-abgebrochen, .pill.status-uebersprungen { background: #f1f1f1; color: #555; }
+.org-wahl { padding: 2px 0; }
+@media (max-width: 760px) {
+  .shop-zahlen.vier { grid-template-columns: repeat(2, 1fr); }
+}

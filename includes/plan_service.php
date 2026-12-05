@@ -52,11 +52,14 @@ function plan_tage_anzahl(array $plan): int
 }
 
 // ------------------------------------------------------------------ Rechte
+/** Rolle im Plan: Mitgliedschaft, sonst Admin der Organisation des Plans oder Systemadmin = manager */
 function plan_rolle(int $planId, array $user): ?string
 {
     $r = db_wert('SELECT rolle FROM plan_mitglieder WHERE plan_id = ? AND user_id = ?', [$planId, $user['id']]);
-    if ($r) { return (string) $r; }
-    return ist_admin($user) ? 'manager' : null;
+    if ($r === 'manager' || ist_admin($user)) { return 'manager'; }
+    $orgAdmin = db_wert("SELECT 1 FROM plaene p JOIN org_mitglieder om ON om.org_id = p.org_id AND om.user_id = ? AND om.rolle = 'admin' WHERE p.id = ?", [$user['id'], $planId]);
+    if ($orgAdmin) { return 'manager'; }
+    return $r ? (string) $r : null;
 }
 
 /** Laedt den Plan und prueft das Recht (lesen|planen|verwalten). */
@@ -81,27 +84,37 @@ function plan_geaendert(int $planId): void
 }
 
 // ------------------------------------------------------------------ Liste / Laden
+/**
+ * Plaene, in denen die Person Mitglied ist, dazu alle Plaene ihrer Organisationen, in denen sie Admin ist
+ * (Systemadmins: alle). mitglied = false heisst: Zugriff nur ueber die Admin-Rolle.
+ */
 function plaene_liste(array $user): array
 {
-    $sql = 'SELECT p.id, p.name, p.beschreibung, p.start_datum, p.end_datum, p.personen, p.updated_at, pm.rolle,
-                   (SELECT COUNT(*) FROM mahlzeiten m WHERE m.plan_id = p.id) AS anzahl_mahlzeiten
-            FROM plaene p LEFT JOIN plan_mitglieder pm ON pm.plan_id = p.id AND pm.user_id = ?';
-    $sql .= ist_admin($user) ? '' : ' WHERE pm.user_id IS NOT NULL';
+    $sql = "SELECT p.id, p.org_id, o.name AS org_name, p.name, p.beschreibung, p.start_datum, p.end_datum, p.personen, p.updated_at, pm.rolle,
+                   (SELECT COUNT(*) FROM mahlzeiten m WHERE m.plan_id = p.id) AS anzahl_mahlzeiten,
+                   EXISTS(SELECT 1 FROM org_mitglieder om WHERE om.org_id = p.org_id AND om.user_id = ? AND om.rolle = 'admin') AS org_admin
+            FROM plaene p LEFT JOIN plan_mitglieder pm ON pm.plan_id = p.id AND pm.user_id = ? LEFT JOIN organisationen o ON o.id = p.org_id";
+    $sql .= ist_admin($user) ? '' : " WHERE pm.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM org_mitglieder om WHERE om.org_id = p.org_id AND om.user_id = ? AND om.rolle = 'admin')";
     $sql .= ' ORDER BY p.start_datum DESC, p.id DESC';
+    $par = ist_admin($user) ? [$user['id'], $user['id']] : [$user['id'], $user['id'], $user['id']];
     return array_map(static function ($p) use ($user) {
-        $p['id'] = (int) $p['id'];
-        $p['personen'] = (int) $p['personen'];
-        $p['anzahl_mahlzeiten'] = (int) $p['anzahl_mahlzeiten'];
-        $p['rolle'] = $p['rolle'] ?? (ist_admin($user) ? 'manager' : null);
-        $p['mitglied'] = $p['rolle'] !== null && db_wert('SELECT 1 FROM plan_mitglieder WHERE plan_id = ? AND user_id = ?', [$p['id'], $user['id']]) !== null;
-        return $p;
-    }, db_alle($sql, [$user['id']]));
+        $mitglied = $p['rolle'] !== null;
+        $istManager = ist_admin($user) || (int) $p['org_admin'];
+        return [
+            'id' => (int) $p['id'], 'org_id' => $p['org_id'] === null ? null : (int) $p['org_id'], 'org_name' => $p['org_name'],
+            'name' => $p['name'], 'beschreibung' => $p['beschreibung'], 'start_datum' => $p['start_datum'], 'end_datum' => $p['end_datum'],
+            'personen' => (int) $p['personen'], 'updated_at' => $p['updated_at'], 'anzahl_mahlzeiten' => (int) $p['anzahl_mahlzeiten'],
+            'rolle' => $istManager ? 'manager' : $p['rolle'], 'mitglied' => $mitglied,
+        ];
+    }, db_alle($sql, $par));
 }
 
 function plan_oeffentlich(array $plan): array
 {
     return [
         'id' => (int) $plan['id'],
+        'org_id' => isset($plan['org_id']) ? (int) $plan['org_id'] : null,
+        'org_name' => isset($plan['org_id']) ? db_wert('SELECT name FROM organisationen WHERE id = ?', [$plan['org_id']]) : null,
         'name' => $plan['name'],
         'beschreibung' => $plan['beschreibung'],
         'start_datum' => $plan['start_datum'],
@@ -193,12 +206,24 @@ function plan_daten_pruefen(array $d): array
     ];
 }
 
+/** Organisation fuer einen neuen Plan: angegeben (muss Mitglied sein) oder die einzige der Person */
+function plan_org_waehlen(array $user, $orgId): array
+{
+    if ($orgId !== null && $orgId !== '' && $orgId !== 0) { return org_pruefen((int) $orgId, $user, 'mitglied'); }
+    $orgs = array_values(array_filter(orgs_fuer_user($user), static fn ($o) => $o['mitglied']));
+    if (!$orgs && ist_admin($user)) { $orgs = orgs_fuer_user($user); }
+    if (!$orgs) { throw new AppFehler('Du gehörst zu keiner Organisation. Ein Admin muss dich zuerst aufnehmen.', 403); }
+    if (count($orgs) > 1) { throw new AppFehler('Bitte die Organisation wählen'); }
+    return org_pruefen($orgs[0]['id'], $user, 'mitglied');
+}
+
 function plan_erstellen(array $user, array $d): int
 {
     $p = plan_daten_pruefen($d);
-    return db_transaktion(static function () use ($user, $p, $d) {
-        db_exec('INSERT INTO plaene (name, beschreibung, start_datum, end_datum, personen, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?)',
-            [$p['name'], $p['beschreibung'], $p['start_datum'], $p['end_datum'], $p['personen'], $user['id'], jetzt(), jetzt(), jetzt()]);
+    $org = plan_org_waehlen($user, $d['org_id'] ?? null);
+    return db_transaktion(static function () use ($user, $p, $d, $org) {
+        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [$org['id'], $p['name'], $p['beschreibung'], $p['start_datum'], $p['end_datum'], $p['personen'], $org['laden'], $user['id'], jetzt(), jetzt(), jetzt()]);
         $id = db_id();
         db_exec('INSERT INTO plan_mitglieder (plan_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$id, $user['id'], 'manager', jetzt()]);
         db_exec('INSERT INTO personengruppen (plan_id, name, faktor, anzahl, sort) VALUES (?,?,?,?,0)', [$id, 'Teilnehmende', 1, $p['personen']]);
@@ -266,8 +291,8 @@ function plan_kopieren(array $plan, array $user, array $d): int
     $alt = (int) $plan['id'];
 
     return db_transaktion(static function () use ($plan, $user, $name, $start, $ende, $alt) {
-        db_exec('INSERT INTO plaene (name, beschreibung, start_datum, end_datum, personen, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?)',
-            [$name, $plan['beschreibung'], $start, $ende, $plan['personen'], $user['id'], jetzt(), jetzt(), jetzt()]);
+        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [$plan['org_id'], $name, $plan['beschreibung'], $start, $ende, $plan['personen'], $plan['laden'] ?? null, $user['id'], jetzt(), jetzt(), jetzt()]);
         $neu = db_id();
         db_exec('INSERT INTO plan_mitglieder (plan_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$neu, $user['id'], 'manager', jetzt()]);
 
@@ -484,13 +509,17 @@ function gruppen_speichern(array $plan, array $user, array $liste): array
 }
 
 // ------------------------------------------------------------------ Mitglieder
-function benutzer_suchen(string $q): array
+/** Personen fuer die Mitgliederliste eines Plans: nur Mitglieder der Organisation des Plans */
+function benutzer_suchen(string $q, ?array $plan = null): array
 {
     $q = trim($q);
     if (mb_strlen($q) < 2) { return []; }
     $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], $q) . '%';
+    $org = $plan['org_id'] ?? null;
     return array_map(static fn ($u) => ['id' => (int) $u['id'], 'name' => $u['display_name'] ?: $u['username'], 'username' => $u['username']],
-        db_alle('SELECT id, username, display_name FROM users WHERE aktiv = 1 AND (username LIKE ? OR display_name LIKE ?) ORDER BY display_name LIMIT 15', [$like, $like]));
+        db_alle('SELECT id, username, display_name FROM users u WHERE aktiv = 1 AND (username LIKE ? OR display_name LIKE ?)'
+            . ($org ? ' AND EXISTS (SELECT 1 FROM org_mitglieder om WHERE om.user_id = u.id AND om.org_id = ?)' : '') . ' ORDER BY display_name LIMIT 15',
+            $org ? [$like, $like, $org] : [$like, $like]));
 }
 
 function mitglied_speichern(array $plan, array $user, array $d): array
@@ -500,6 +529,10 @@ function mitglied_speichern(array $plan, array $user, array $d): array
     $rolle = (string) ($d['rolle'] ?? 'mitglied');
     if (!in_array($rolle, ROLLEN, true)) { throw new AppFehler('Ungültige Rolle'); }
     if (!db_wert('SELECT 1 FROM users WHERE id = ? AND aktiv = 1', [$uid])) { throw new AppFehler('Benutzer nicht gefunden', 404); }
+    if (!empty($plan['org_id']) && !db_wert('SELECT 1 FROM org_mitglieder WHERE org_id = ? AND user_id = ?', [$plan['org_id'], $uid])
+        && !db_wert('SELECT 1 FROM plan_mitglieder WHERE plan_id = ? AND user_id = ?', [$id, $uid])) {
+        throw new AppFehler('Die Person gehört nicht zur Organisation dieses Plans. Ein Admin der Organisation kann sie aufnehmen.', 403);
+    }
     db_transaktion(static function () use ($id, $uid, $rolle, $user) {
         db_exec('INSERT INTO plan_mitglieder (plan_id, user_id, rolle, created_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE rolle = VALUES(rolle)', [$id, $uid, $rolle, jetzt()]);
         mindestens_ein_manager($id);

@@ -5,9 +5,9 @@ import { mengeText, zahlText } from './mengen.js';
 export const chf = (z) => (z === null || z === undefined ? '–' : Number(z).toFixed(2));
 const STATUS_TEXT = {
   ok: 'aktuell', neu: 'neu', gesperrt: 'gesperrt', keine_daten: 'keine Daten', fehler: 'Fehler', nicht_gefunden: 'nicht gefunden',
-  teilweise: 'teilweise', laeuft: 'läuft',
+  teilweise: 'teilweise', laeuft: 'läuft', pausiert: 'pausiert', abgebrochen: 'abgebrochen', besetzt: 'besetzt', leer: 'leer', offen: 'offen', uebersprungen: 'übersprungen',
 };
-const QUELLE_TEXT = { crawler: 'Crawler', browser: 'Browser-Import', manuell: 'von Hand' };
+const QUELLE_TEXT = { crawler: 'Crawler', browser: 'Browser-Import', manuell: 'von Hand', sync: 'Katalog' };
 let SHOPS = null; // [{code, name, farbe, automatisch}]
 
 export async function shopsLaden() {
@@ -17,8 +17,8 @@ export async function shopsLaden() {
 const shopVon = (code) => SHOPS?.find((s) => s.code === code) || { code, name: code, farbe: '#666' };
 export const shopPill = (code) => { const s = shopVon(code); return `<span class="shop-pill" style="--f:${esc(s.farbe)}">${esc(s.name)}</span>`; };
 const packungText = (p) => (p.packung_menge ? mengeText(p.packung_menge, p.packung_einheit) : '');
-const statusPill = (s) => `<span class="pill status-${esc(s || 'neu')}">${esc(STATUS_TEXT[s] || s || '–')}</span>`;
-const alter = (dt) => {
+export const statusPill = (s) => `<span class="pill status-${esc(s || 'neu')}">${esc(STATUS_TEXT[s] || s || '–')}</span>`;
+export const alter = (dt) => {
   if (!dt) return '';
   const tage = Math.floor((Date.now() - new Date(dt.replace(' ', 'T') + 'Z')) / 86400000);
   return tage <= 0 ? 'heute' : tage === 1 ? 'gestern' : `vor ${tage} Tagen`;
@@ -33,46 +33,153 @@ function grundpreis(p) {
 const produktText = (p) => `${p.marke && !p.name.toLowerCase().includes(p.marke.toLowerCase()) ? esc(p.marke) + ' ' : ''}${esc(p.name)}`;
 
 // ======================================================================= Lesezeichen (Browser-Import)
-// Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat. Liest schema.org-Produkte
-// und Produktkacheln und oeffnet die App mit den Daten im #-Teil der Adresse (geht nicht an den Server des Ladens).
+// Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat: scrollt die Seite durch, damit
+// nachgeladene Produkte erscheinen, liest schema.org-Produkte, Produktkacheln und Kategorie-Links und schickt
+// sie per postMessage an das App-Fenster (nur an den Ursprung der App). Die App antwortet mit dem Ergebnis
+// und - waehrend eines Browser-Syncs - mit der naechsten Seite. Es wird nichts automatisch abgerufen:
+// jede Seite oeffnet und liest die Person selbst.
 function lesezeichenQuelle(A) {
-  try {
-    const ld = [];
-    const P = (y) => {
+  var O = new URL(A).origin;
+  var w = window.open(A + '#/preisimport', 'riko_import');
+  window.name = 'riko_shop';
+  var alt = document.getElementById('riko-box');
+  if (alt) alt.remove();
+  var box = document.createElement('div');
+  box.id = 'riko-box';
+  box.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;width:320px;background:#fff;color:#1f2a24;border:2px solid #2f6b4f;border-radius:12px;padding:12px 14px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);text-align:left';
+  document.body.appendChild(box);
+  var zu = function () { box.remove(); };
+  var zeige = function (text, knoepfe) {
+    box.textContent = '';
+    var b = document.createElement('b');
+    b.textContent = '🛒 Riko Menüplan';
+    box.appendChild(b);
+    var p = document.createElement('div');
+    p.textContent = text;
+    p.style.marginTop = '4px';
+    box.appendChild(p);
+    if (!knoepfe) return;
+    var z = document.createElement('div');
+    z.style.cssText = 'margin-top:10px;display:flex;gap:8px;flex-wrap:wrap';
+    knoepfe.forEach(function (k) {
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = k[0];
+      x.style.cssText = 'font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:1px solid #2f6b4f;cursor:pointer;margin:0';
+      x.style.background = k[2] ? '#2f6b4f' : '#fff';
+      x.style.color = k[2] ? '#fff' : '#2f6b4f';
+      x.onclick = k[1];
+      z.appendChild(x);
+    });
+    box.appendChild(z);
+  };
+  if (!w) { zeige('Das App-Fenster wurde blockiert. Bitte Popups für diese Seite erlauben und nochmals klicken.', [['Schliessen', zu]]); return; }
+
+  var lesen = function () {
+    var ld = [];
+    var P = function (y) {
       if (!y || typeof y !== 'object') return;
       if (Array.isArray(y)) { y.forEach(P); return; }
       if (y['@graph']) P(y['@graph']);
-      const t = [].concat(y['@type'] || []).join(' ');
+      var t = [].concat(y['@type'] || []).join(' ');
       if (/Product/.test(t)) {
-        let o = y.offers || {};
+        var o = y.offers || {};
         if (Array.isArray(o)) o = o[0] || {};
         if (o.offers) o = [].concat(o.offers)[0] || {};
-        ld.push({ name: y.name, sku: y.sku, gtin: y.gtin || y.gtin13, brand: y.brand && (y.brand.name || y.brand), url: y.url, price: o.price ?? o.lowPrice, currency: o.priceCurrency });
+        ld.push({ name: y.name, sku: y.sku, gtin: y.gtin || y.gtin13, brand: y.brand && (y.brand.name || y.brand), url: y.url, price: o.price != null ? o.price : o.lowPrice, currency: o.priceCurrency });
       }
-      if (t === 'ItemList') [].concat(y.itemListElement || []).forEach((e) => P(e.item || e));
+      if (t === 'ItemList') [].concat(y.itemListElement || []).forEach(function (e) { P(e.item || e); });
     };
-    document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => { try { P(JSON.parse(s.textContent)); } catch (e) { /* ungueltig */ } });
-    const k = [];
-    const g = new Set();
-    document.querySelectorAll('a[href]').forEach((a) => {
-      const h = a.href.split('#')[0];
+    document.querySelectorAll('script[type="application/ld+json"]').forEach(function (s) { try { P(JSON.parse(s.textContent)); } catch (e) { /* ungueltig */ } });
+    var k = [];
+    var g = new Set();
+    var l = new Set();
+    document.querySelectorAll('a[href]').forEach(function (a) {
+      var h = a.href.split('#')[0];
+      if (h.indexOf(location.origin) === 0 && /\/(c|k)\/[^/?]+|\/category\/[^?]+|[?&]page=\d+/.test(h)) l.add(h);
       if (g.has(h) || !/\/(p|product|produkt)\/[^?]*\d/.test(h)) return;
-      const c = a.closest('article,li,[class*="tile"],[class*="product-card"]') || a;
-      const x = (c.innerText || '').replace(/\s*\n\s*/g, ' | ').slice(0, 500);
+      var c = a.closest('article,li,[class*="tile"],[class*="product-card"]') || a;
+      var x = (c.innerText || '').replace(/\s*\n\s*/g, ' | ');
+      if (!/\d/.test(x)) {
+        // Kacheln mit content-visibility (Migros) haben ausserhalb des Bildschirms keinen innerText: Textknoten nehmen
+        var tw = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
+        var tt = [];
+        var tn;
+        while ((tn = tw.nextNode())) { var s = tn.nodeValue.replace(/\s+/g, ' ').trim(); if (/[\w\d]/.test(s)) tt.push(s.replace(/,$/, '')); }
+        x = tt.join(' | ');
+      }
+      x = x.slice(0, 500);
       if (!/\d/.test(x)) return;
       g.add(h);
       k.push({ href: h, text: x, label: c.getAttribute('aria-label') || '' });
     });
-    const pt = [...document.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]')].slice(0, 20).map((e) => (e.innerText || '').trim().slice(0, 100)).filter(Boolean);
-    const d = { v: 1, url: location.href.split('#')[0], titel: document.title, h1: (document.querySelector('h1') || {}).innerText || '', ld: ld.slice(0, 100), k: k.slice(0, 400), preis_texte: pt };
-    if (!ld.length && !k.length) { alert('Riko Menüplan: Auf dieser Seite wurden keine Produkte gefunden. Bitte warten, bis die Preise sichtbar sind.'); return; }
-    const b = btoa(unescape(encodeURIComponent(JSON.stringify(d)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    window.open(A + '#/preisimport/' + b, 'riko_import');
-  } catch (e) { alert('Riko Menüplan: ' + e); }
+    var pt = [].slice.call(document.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]'), 0, 20).map(function (e) { return (e.innerText || '').trim().slice(0, 100); }).filter(Boolean);
+    return { v: 2, id: Math.random().toString(36).slice(2), url: location.href.split('#')[0], titel: document.title, h1: (document.querySelector('h1') || {}).innerText || '',
+      ld: ld.slice(0, 300), k: k.slice(0, 1000), l: Array.from(l).slice(0, 1500), preis_texte: pt };
+  };
+
+  var senden = function () {
+    var d = lesen();
+    var n = Math.max(d.ld.length, d.k.length);
+    if (!n && !d.l.length) { zeige('Auf dieser Seite wurden keine Produkte gefunden. Bitte warten, bis die Preise sichtbar sind, und nochmals klicken.', [['Schliessen', zu]]); return; }
+    zeige(n + ' Produkte gefunden – werden an die App übertragen …');
+    var fertig = false;
+    var versuche = 0;
+    var h = function (e) {
+      if (e.origin !== O || !e.data || !e.data.riko_antwort || e.data.riko_antwort.id !== d.id) return;
+      fertig = true;
+      window.removeEventListener('message', h);
+      var a = e.data.riko_antwort;
+      if (a.fehler) { zeige('⚠ ' + a.fehler, [['Schliessen', zu]]); return; }
+      var t = '✓ ' + a.anzahl + ' Produkte übernommen (' + a.neu + ' neu).';
+      if (a.sync) t += ' Sync ' + a.sync.fertig + ' von ' + (a.sync.fertig + a.sync.offen) + ' Seiten.';
+      var kn = [];
+      var weiter = null;
+      try { weiter = a.weiter && new URL(a.weiter).host === location.host ? a.weiter : null; } catch (x) { weiter = null; }
+      if (weiter) kn.push(['Nächste Seite →', function () { location.href = weiter; }, true]);
+      else if (a.sync && !a.sync.offen) t += ' Der Sync ist fertig.';
+      kn.push(['Schliessen', zu]);
+      zeige(t, kn);
+    };
+    window.addEventListener('message', h);
+    var post = function () {
+      if (fertig) return;
+      if (++versuche > 80) { window.removeEventListener('message', h); zeige('Die App antwortet nicht. Bist du dort angemeldet? Dann nochmals klicken.', [['Schliessen', zu]]); return; }
+      try { w.postMessage({ riko_import: d }, O); } catch (e) { /* Fenster laedt noch */ }
+      setTimeout(post, 500);
+    };
+    post();
+  };
+
+  // Seite durchscrollen, bis keine neuen Links mehr nachladen (hoechstens 15 s)
+  zeige('Seite wird gelesen …');
+  var anzahl = -1;
+  var gleich = 0;
+  var t0 = Date.now();
+  var y0 = window.scrollY;
+  var schritt = function () {
+    var a = document.querySelectorAll('a[href]').length;
+    if (a === anzahl) gleich++; else { gleich = 0; anzahl = a; }
+    if (gleich >= 3 || Date.now() - t0 > 15000) { window.scrollTo(0, y0); senden(); return; }
+    window.scrollBy(0, Math.max(400, window.innerHeight * 0.9));
+    setTimeout(schritt, 600);
+  };
+  schritt();
 }
 export function lesezeichenUrl() {
   const appUrl = location.origin + location.pathname;
   return 'javascript:' + encodeURIComponent(`(${lesezeichenQuelle.toString()})(${JSON.stringify(appUrl)});void 0`);
+}
+
+/** Lesezeichen-Knopf (zum Ziehen in die Lesezeichenleiste) */
+export function lesezeichenKnopf() {
+  return `<a class="btn lesezeichen" data-lesezeichen href="#" title="In die Lesezeichenleiste ziehen">🛒 Preis → Riko</a>`;
+}
+export function lesezeichenVerdrahten(root = document) {
+  $$('[data-lesezeichen]', root).forEach((a) => {
+    a.href = lesezeichenUrl();
+    a.onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf der Seite des Ladens anklicken.', '', 6000); };
+  });
 }
 
 function importDekodieren(b) {
@@ -81,31 +188,90 @@ function importDekodieren(b) {
   return JSON.parse(decodeURIComponent(escape(roh)));
 }
 
-/** Route #/preisimport/<daten>: Daten vom Lesezeichen speichern und Ergebnis zeigen */
+const hostVon = (u) => { try { return new URL(u).host; } catch { return ''; } };
+/** Gehoert der Ursprung zu einem bekannten Laden? */
+function shopFuerHost(host) {
+  return SHOPS?.find((s) => {
+    const b = hostVon(s.basis_url);
+    return b && (host === b || host.endsWith('.' + b.replace(/^www\./, '')));
+  });
+}
+
+// Antworten pro Import-ID (das Lesezeichen sendet wiederholt, bis die App antwortet)
+const IMPORTE = new Map();
+window.addEventListener('message', async (e) => {
+  const d = e.data?.riko_import;
+  if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !e.source) return;
+  if (!S.me) return; // App startet noch: das Lesezeichen versucht es erneut
+  try { await shopsLaden(); } catch { return; }
+  const host = hostVon(e.origin);
+  if (!shopFuerHost(host) || hostVon(d.url) !== host) return; // nur Daten von der Seite eines Ladens
+  const antworte = (a) => e.source.postMessage({ riko_antwort: { id: d.id, ...a } }, e.origin);
+  if (!S.me.user) { antworte({ fehler: 'Bitte zuerst in der App anmelden und dann nochmals klicken.' }); return; }
+  if (IMPORTE.has(d.id)) { const a = IMPORTE.get(d.id); if (a) antworte(a); return; }
+  IMPORTE.set(d.id, null);
+  const a = await importAusfuehren(d);
+  IMPORTE.set(d.id, a);
+  antworte(a);
+});
+
+/** Route #/preisimport: wartet auf das Lesezeichen. Alte Lesezeichen (Daten im Link) erst nach Bestaetigung. */
 export async function zeigeImport(code) {
   app.className = '';
+  if (code) {
+    let daten;
+    try { daten = importDekodieren(code); } catch { app.innerHTML = '<div class="hinweis fehler">Die Importdaten sind unvollständig. Bitte das Lesezeichen erneut anklicken.</div>'; return; }
+    history.replaceState(null, '', '#/preisimport'); // lange Adresse nicht im Verlauf behalten
+    app.innerHTML = `<div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1></div></div>
+      <div class="karte pad"><p>Produkte von <b>${esc(hostVon(daten.url) || '?')}</b> übernehmen?</p>
+      <p class="unter">Dieses Lesezeichen ist veraltet. Bitte unter «Preise» das neue Lesezeichen in die Leiste ziehen.</p>
+      <button class="btn primaer" id="imp-ok">Übernehmen</button></div>`;
+    $('#imp-ok').onclick = () => importAusfuehren(daten);
+    return;
+  }
+  app.innerHTML = `<div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1>
+      <div class="unter">Dieses Fenster empfängt die Produkte vom Lesezeichen «Preis → Riko».</div></div></div>
+    <div class="karte pad"><p><span class="spinner"></span> Warte auf das Lesezeichen …</p>
+      <p class="unter">Seite eines Ladens öffnen, warten bis die Preise sichtbar sind, dann das Lesezeichen anklicken.</p>
+      <div class="zeile-flex">${lesezeichenKnopf()}<span class="unter">← in die Lesezeichenleiste ziehen</span></div></div>`;
+  lesezeichenVerdrahten(app);
+}
+
+/** Daten speichern, Ergebnis anzeigen. -> Antwort fuer das Lesezeichen {anzahl, neu, sync, weiter} | {fehler} */
+async function importAusfuehren(daten) {
+  if (!location.hash.startsWith('#/preisimport')) { history.replaceState(null, '', '#/preisimport'); }
+  app.className = '';
   app.innerHTML = '<div class="lade"><span class="spinner"></span> Produkte werden übernommen …</div>';
-  let daten;
-  try { daten = importDekodieren(code); } catch { app.innerHTML = '<div class="hinweis fehler">Die Importdaten sind unvollständig. Bitte das Lesezeichen erneut anklicken.</div>'; return; }
-  history.replaceState(null, '', '#/preisimport'); // lange Adresse nicht im Verlauf behalten
   await shopsLaden();
   try {
     const r = await api('api/preise.php?aktion=import', { body: { daten } });
     SHOPS = null;
+    await shopsLaden();
+    const s = r.sync;
     app.innerHTML = `
       <div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1>
         <div class="unter">${shopPill(r.shop.code)} ${esc(daten.titel || daten.url)}</div></div>
-        <div class="aktionen"><a class="btn primaer" href="#/preise">Zur Preisübersicht</a></div></div>
+        <div class="aktionen"><a class="btn" href="#/preise">Zur Preisübersicht</a></div></div>
       <div class="hinweis ok" style="margin-bottom:14px"><div><b>${r.produkte.length} Produkt${r.produkte.length === 1 ? '' : 'e'} gespeichert</b> (${r.neu} neu, ${r.aktualisiert} aktualisiert)${r.zugeordnet ? ` · ${r.zugeordnet} automatisch Artikeln zugeordnet` : ''}.
-        <div class="unter">Du kannst dieses Fenster schliessen und auf der Seite des Ladens weitere Seiten importieren.</div></div></div>
-      <div class="karte tabelle-scroll">${produktTabelle(r.produkte)}</div>`;
+        <div class="unter">Weitere Seiten: Seite des Ladens öffnen und das Lesezeichen erneut anklicken.</div></div></div>
+      ${s ? `<section class="karte pad" style="margin-bottom:14px">
+        <div class="zeile-flex"><h2 style="margin:0">Browser-Sync ${esc(r.shop.name)}</h2><span class="spacer"></span><span class="unter">${s.fertig} von ${s.fertig + s.offen} Seiten</span></div>
+        <div class="balken"><span style="width:${Math.round((100 * s.fertig) / Math.max(1, s.fertig + s.offen))}%"></span></div>
+        ${s.weiter ? `<p class="unter">Nächste Seite: ${esc(s.weiter)}</p><button class="btn primaer" id="imp-weiter">Nächste Seite öffnen →</button>` : '<p><b>Der Sync ist fertig.</b></p>'}
+      </section>` : ''}
+      <div class="karte tabelle-scroll">${r.produkte.length ? produktTabelle(r.produkte) : '<div class="leer">Keine Produkte auf dieser Seite (nur Kategorie-Links).</div>'}</div>`;
     produktTabelleVerdrahten(app, r.produkte);
+    if ($('#imp-weiter')) $('#imp-weiter').onclick = () => window.open(s.weiter, 'riko_shop');
+    return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null };
   } catch (e) {
     app.innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div><p><a href="#/preise">Zur Preisübersicht</a></p>`;
+    return { fehler: e.message };
   }
 }
 
 // ======================================================================= Seite «Preise»
+const SYNC_TEXT = { laeuft: 'Sync läuft', pausiert: 'Sync pausiert', fertig: 'Sync fertig', abgebrochen: 'Sync abgebrochen', gesperrt: 'Sync gesperrt', fehler: 'Sync-Fehler' };
+
 export async function zeigePreise() {
   app.className = '';
   app.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
@@ -113,34 +279,30 @@ export async function zeigePreise() {
   const [{ shops, cron }, { artikel: ohne }] = await Promise.all([api('api/preise.php?aktion=shops'), api('api/preise.php?aktion=ohne_zuordnung')]);
   SHOPS = shops;
   const admin = istAdmin();
-  const lauf = (l) => (l ? `<div class="unter">Letzter Lauf ${esc(zeit(l.gestartet_at))}: ${statusPill(l.status)} ${l.geprueft} geprüft, ${l.aktualisiert} aktualisiert${l.fehler ? `, ${l.fehler} Fehler` : ''}</div>${l.meldung ? `<div class="unter klein-text">${esc(l.meldung)}</div>` : ''}` : '<div class="unter">Noch kein Lauf</div>');
+  const lauf = (l) => (l ? `<div class="unter">Letzte Aktualisierung ${esc(zeit(l.gestartet_at))}: ${statusPill(l.status)}</div>` : '<div class="unter">Noch keine automatische Aktualisierung</div>');
   app.innerHTML = `
     <div class="b-kopf">
       <div><h1>Preise</h1><div class="unter">Produkte und Preise der Läden. Alles ist lokal gespeichert; Kosten und Bestelllisten rechnen nur damit.</div></div>
       <div class="aktionen">
         <button class="btn" id="pr-url">+ Produkt per Link</button>
         <button class="btn" id="pr-eigen">+ Eigener Preis</button>
-        ${admin ? '<button class="btn primaer" id="pr-lauf">Jetzt aktualisieren</button>' : ''}
+        ${admin ? '<a class="btn primaer" href="#/admin/crawler">Crawler verwalten</a>' : ''}
       </div>
     </div>
     <div class="shop-raster">${shops.map((s) => `
       <section class="karte pad shop-karte" style="--f:${esc(s.farbe)}">
-        <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${s.automatisch ? '<span class="pill">täglich automatisch</span>' : '<span class="pill">von Hand</span>'}</div>
+        <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${!s.automatisch ? '<span class="pill">von Hand</span>' : s.sync_modus === 'browser' ? '<span class="pill">per Lesezeichen</span>' : s.aktiv ? '<span class="pill">täglich automatisch</span>' : '<span class="pill warn">pausiert</span>'}</div>
         <div class="shop-zahlen"><div><b>${s.produkte}</b><span>Produkte</span></div><div><b>${s.mit_preis}</b><span>mit Preis</span></div><div><b>${s.zugeordnet}</b><span>zugeordnet</span></div></div>
-        ${s.automatisch ? lauf(s.lauf) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
-        ${s.automatisch ? `<details class="shop-listen"><summary>Listen (${s.listen.length})</summary>
-          <p class="unter">Kategorieseiten, die täglich mitgelesen werden – liefern viele Produkte auf einmal.</p>
-          ${s.listen.map((l) => `<div class="liste-zeile"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name || l.url)}</a> ${l.status ? statusPill(l.status) : ''} <span class="unter">${l.produkte} Prod.${l.geprueft_at ? ', ' + esc(alter(l.geprueft_at)) : ''}</span>${admin ? ` <button class="mini" data-liste-weg="${l.id}" title="Entfernen">×</button>` : ''}${l.meldung ? `<div class="unter klein-text">${esc(l.meldung)}</div>` : ''}</div>`).join('') || '<div class="unter">Keine.</div>'}
-          ${admin ? `<div class="zeile-flex" style="margin-top:6px"><input class="eingabe" data-liste-url="${esc(s.code)}" placeholder="${esc(s.basis_url)}/…" style="flex:1"><button class="btn klein" data-liste-neu="${esc(s.code)}">Hinzufügen</button></div>` : ''}
-        </details>` : ''}
+        ${s.automatisch ? (s.sync_modus === 'server' ? lauf(s.lauf) : `<div class="unter">${esc(s.sync_hinweis)}</div>`) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
+        ${s.sync ? `<div class="unter">${statusPill(s.sync.status === 'fertig' ? 'ok' : s.sync.status)} ${esc(SYNC_TEXT[s.sync.status] || s.sync.status)}${s.sync.beendet_at ? ' ' + esc(alter(s.sync.beendet_at)) : ''}</div>` : ''}
       </section>`).join('')}
     </div>
     <section class="karte pad" style="margin-top:16px">
       <h2>Lesezeichen «Preis → Riko»</h2>
-      <p class="unter">Manche Läden sperren automatische Abrufe (z.B. Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
-      <div class="zeile-flex"><a class="btn lesezeichen" id="pr-lz" href="#" title="In die Lesezeichenleiste ziehen">🛒 Preis → Riko</a>
+      <p class="unter">Manche Läden sperren automatische Abrufe (Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
+      <div class="zeile-flex">${lesezeichenKnopf()}
         <span class="unter">← in die Lesezeichenleiste ziehen (Ctrl+Shift+B blendet sie ein)</span></div>
-      <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'} Eingerichtet wird er als Cronjob auf dem Server (siehe README).</p>
+      <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'}${admin ? ' Crawler, Full Sync und Zeitplan: <a href="#/admin/crawler">Admin › Crawler</a>.' : ''}</p>
     </section>
     ${ohne.length ? `<section class="karte pad" style="margin-top:16px">
       <div class="zeile-flex"><h2 style="margin:0">Artikel ohne Produkt (${ohne.length})</h2><span class="spacer"></span><button class="btn klein" id="pr-auto">Automatisch zuordnen</button></div>
@@ -156,36 +318,9 @@ export async function zeigePreise() {
       <div class="karte tabelle-scroll" id="pr-tabelle"><div class="lade"><span class="spinner"></span></div></div>
     </section>`;
 
-  $('#pr-lz').href = lesezeichenUrl();
-  $('#pr-lz').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf der Seite des Ladens anklicken.', '', 6000); };
+  lesezeichenVerdrahten(app);
   $('#pr-url').onclick = () => produktPerUrl().then((p) => p && zeigePreise());
   $('#pr-eigen').onclick = () => produktDialog(null).then((p) => p && zeigePreise());
-  if ($('#pr-lauf')) {
-    $('#pr-lauf').onclick = async (ev) => {
-      const btn = ev.currentTarget;
-      spinnerBtn(btn, true);
-      try {
-        const r = await api('api/preise.php?aktion=aktualisieren', { body: {} });
-        const teile = Object.entries(r.ergebnis).filter(([k]) => k !== '_zuordnung').map(([k, z]) => `${shopVon(k).name}: ${STATUS_TEXT[z.status] || z.status}, ${z.aktualisiert} aktualisiert`);
-        toast(teile.join(' · '), 'ok', 8000);
-        zeigePreise();
-      } catch (e) { toast(e.message, 'fehler', 7000); spinnerBtn(btn, false); }
-    };
-  }
-  $$('[data-liste-neu]').forEach((b) => {
-    b.onclick = async () => {
-      const inp = $(`[data-liste-url="${b.dataset.listeNeu}"]`);
-      try { await api('api/preise.php?aktion=liste_speichern', { body: { url: inp.value } }); toast('Liste hinzugefügt – sie wird beim nächsten Lauf gelesen', 'ok'); zeigePreise(); }
-      catch (e) { toast(e.message, 'fehler', 6000); }
-    };
-  });
-  $$('[data-liste-weg]').forEach((b) => {
-    b.onclick = async () => {
-      if (!(await bestaetigen('Liste entfernen', 'Diese Liste nicht mehr täglich lesen? Bereits gespeicherte Produkte bleiben.', 'Entfernen', 'gefahr'))) return;
-      await api('api/preise.php?aktion=liste_loeschen', { body: { id: Number(b.dataset.listeWeg) } });
-      zeigePreise();
-    };
-  });
   if ($('#pr-auto')) {
     $('#pr-auto').onclick = async () => {
       const r = await api('api/preise.php?aktion=auto_zuordnen', { body: {} });

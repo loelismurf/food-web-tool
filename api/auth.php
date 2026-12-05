@@ -1,6 +1,6 @@
 <?php
 /**
- * GET  ?aktion=me        -> {user|null, csrf, konfig, nextcloud}
+ * GET  ?aktion=me        -> {user|null, orgs, csrf, konfig, nextcloud}
  * POST ?aktion=login     {username, passwort}
  * POST ?aktion=logout
  * POST ?aktion=passwort  {alt, neu}
@@ -30,6 +30,7 @@ if ($aktion === 'me') {
     }
     json_antwort([
         'user' => $u ? user_oeffentlich($u) : null,
+        'orgs' => $u ? orgs_fuer_user($u) : [],
         'csrf' => $csrf,
         'nextcloud' => $nc,
         'konfig' => [

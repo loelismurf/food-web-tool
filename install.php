@@ -107,6 +107,35 @@ if ($ok) {
             db()->exec('ALTER TABLE artikel ADD COLUMN g_pro_stk DECIMAL(10,3) NULL AFTER abteilung');
             $meldungen[] = ['ok', 'Migration: Spalte artikel.g_pro_stk angelegt'];
         }
+        // Dez 2026: Listen stammen von Hand, aus dem Full Sync oder dem Browser
+        if (spalte_fehlt('shop_listen', 'quelle')) {
+            db()->exec("ALTER TABLE shop_listen ADD COLUMN quelle VARCHAR(10) NOT NULL DEFAULT 'manuell' AFTER name");
+            $meldungen[] = ['ok', 'Migration: Spalte shop_listen.quelle angelegt'];
+        }
+        // Dez 2026: Reihenfolge der Sync-Warteschlange (Lebensmittel zuerst)
+        if (spalte_fehlt('shop_sync_urls', 'prio')) {
+            db()->exec('ALTER TABLE shop_sync_urls ADD COLUMN prio TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER art');
+        }
+        // Dez 2026: Organisationen. Plaene gehoeren einer Organisation.
+        if (spalte_fehlt('plaene', 'org_id')) {
+            db()->exec('ALTER TABLE plaene ADD COLUMN org_id INT UNSIGNED NULL AFTER id, ADD INDEX idx_plan_org (org_id),
+                        ADD CONSTRAINT fk_plan_org FOREIGN KEY (org_id) REFERENCES organisationen(id)');
+            $meldungen[] = ['ok', 'Migration: Spalte plaene.org_id angelegt'];
+        }
+        // Bestehende Installation: eine erste Organisation mit allen Benutzern und Plaenen.
+        // Systemadmins werden dort Org-Admins.
+        if (!db_wert('SELECT 1 FROM organisationen LIMIT 1') && db_wert('SELECT 1 FROM users LIMIT 1')) {
+            db_exec('INSERT INTO organisationen (name, created_at) VALUES (?,?)', [env('ORG_NAME', 'Pfadi Riko'), jetzt()]);
+            $oid = db_id();
+            db_exec("INSERT IGNORE INTO org_mitglieder (org_id, user_id, rolle, created_at)
+                     SELECT ?, id, IF(role = 'admin', 'admin', 'mitglied'), ? FROM users", [$oid, jetzt()]);
+            $meldungen[] = ['ok', 'Migration: Organisation «' . env('ORG_NAME', 'Pfadi Riko') . '» mit allen Benutzern angelegt'];
+        }
+        $ohneOrg = (int) db_wert('SELECT COUNT(*) FROM plaene WHERE org_id IS NULL');
+        if ($ohneOrg && ($oid = db_wert('SELECT MIN(id) FROM organisationen'))) {
+            db_exec('UPDATE plaene SET org_id = ? WHERE org_id IS NULL', [$oid]);
+            $meldungen[] = ['ok', "Migration: {$ohneOrg} Plan/Pläne der ersten Organisation zugeordnet"];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];
@@ -125,6 +154,12 @@ if ($ok) {
     } else {
         db_exec('INSERT INTO users (username, password_hash, display_name, role, created_at) VALUES (?,?,?,?,?)',
             [$name, password_hash($pw, PASSWORD_DEFAULT), 'Administrator', 'admin', jetzt()]);
+        $uid = db_id();
+        // Neue Installation: erste Organisation mit dem Admin als Org-Admin
+        if (!db_wert('SELECT 1 FROM organisationen LIMIT 1')) {
+            db_exec('INSERT INTO organisationen (name, created_at) VALUES (?,?)', [env('ORG_NAME', 'Pfadi Riko'), jetzt()]);
+            db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [db_id(), $uid, 'admin', jetzt()]);
+        }
         $meldungen[] = ['ok', "Admin «{$name}» angelegt – ADMIN_PASSWORD kann nun aus der .env entfernt werden"];
     }
 }

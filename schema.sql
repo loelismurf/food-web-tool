@@ -354,3 +354,92 @@ CREATE TABLE IF NOT EXISTS web_quellen (
     anzahl          INT UNSIGNED NOT NULL DEFAULT 0,
     fehler          VARCHAR(500) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- Organisationen (Dez 2026). Eine Organisation (z.B. eine Pfadi-Abteilung) hat Mitglieder
+-- und Plaene. Org-Admins verwalten Mitglieder und Einstellungen ihrer Organisation und sind
+-- in allen Plaenen der Organisation «Verantwortlich». Rezepte, Artikel und Preise bleiben global.
+-- Systemadmins (users.role = 'admin') verwalten das ganze Tool (Organisationen, Benutzer, Crawler).
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS organisationen (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(200) NOT NULL,
+    laden           VARCHAR(20) NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS org_mitglieder (
+    org_id          INT UNSIGNED NOT NULL,
+    user_id         INT UNSIGNED NOT NULL,
+    rolle           ENUM('admin','mitglied') NOT NULL DEFAULT 'mitglied',
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (org_id, user_id),
+    INDEX idx_om_user (user_id),
+    CONSTRAINT fk_om_org FOREIGN KEY (org_id) REFERENCES organisationen(id) ON DELETE CASCADE,
+    CONSTRAINT fk_om_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- Crawler-Steuerung (Dez 2026, Admin-Bereich)
+-- =====================================================================
+
+-- Einstellungen pro Laden. Leere Werte = Standard aus der .env (PREISE_PAUSE, PREISE_MAX_PRO_LAUF).
+-- zugang: Zugangsdaten (JSON, verschluesselt mit APP_KEY), nur fuer Laden-Module, die ein Login anbieten.
+CREATE TABLE IF NOT EXISTS shop_einstellungen (
+    shop            VARCHAR(20) PRIMARY KEY,
+    aktiv           TINYINT(1) NOT NULL DEFAULT 1,
+    pause           DECIMAL(5,2) NULL,
+    max_pro_lauf    INT UNSIGNED NULL,
+    zugang          TEXT NULL,
+    zugang_status   VARCHAR(20) NULL,
+    zugang_meldung  VARCHAR(500) NULL,
+    zugang_at       DATETIME NULL,
+    updated_at      DATETIME NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Full Sync: alle Produkte eines Ladens suchen. modus server = der Server liest Sitemaps und
+-- Kategorieseiten in Schritten (Cron oder offener Admin-Tab); modus browser = die Seiten werden im
+-- eigenen Browser geoeffnet und mit dem Lesezeichen eingelesen (Laeden mit Bot-Schutz oder ohne
+-- serverseitige Preise). status: laeuft | pausiert | fertig | abgebrochen | gesperrt | fehler
+CREATE TABLE IF NOT EXISTS shop_syncs (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    shop            VARCHAR(20) NOT NULL,
+    modus           VARCHAR(10) NOT NULL DEFAULT 'server',
+    status          VARCHAR(20) NOT NULL DEFAULT 'laeuft',
+    gestartet_von   INT UNSIGNED NULL,
+    gestartet_at    DATETIME NOT NULL,
+    schritt_at      DATETIME NULL,
+    beendet_at      DATETIME NULL,
+    seiten_fertig   INT UNSIGNED NOT NULL DEFAULT 0,
+    seiten_fehler   INT UNSIGNED NOT NULL DEFAULT 0,
+    produkte_neu    INT UNSIGNED NOT NULL DEFAULT 0,
+    produkte_preis  INT UNSIGNED NOT NULL DEFAULT 0,
+    meldung         VARCHAR(1000) NULL,
+    INDEX idx_ss_shop (shop, id),
+    CONSTRAINT fk_ss_user FOREIGN KEY (gestartet_von) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Warteschlange eines Syncs. art: sitemap | liste | produkt
+-- status: offen | ok | leer | fehler | gesperrt | uebersprungen
+CREATE TABLE IF NOT EXISTS shop_sync_urls (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    sync_id         INT UNSIGNED NOT NULL,
+    url             VARCHAR(1000) NOT NULL,
+    url_hash        CHAR(40) NOT NULL,
+    art             VARCHAR(10) NOT NULL,
+    prio            TINYINT UNSIGNED NOT NULL DEFAULT 5,
+    status          VARCHAR(20) NOT NULL DEFAULT 'offen',
+    produkte        INT UNSIGNED NOT NULL DEFAULT 0,
+    meldung         VARCHAR(500) NULL,
+    erledigt_at     DATETIME NULL,
+    UNIQUE KEY uq_ssu (sync_id, url_hash),
+    INDEX idx_ssu_offen (sync_id, status, art, id),
+    CONSTRAINT fk_ssu_sync FOREIGN KEY (sync_id) REFERENCES shop_syncs(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Kleine Statuswerte der App (z.B. letzter Cronlauf)
+CREATE TABLE IF NOT EXISTS app_status (
+    schluessel      VARCHAR(50) PRIMARY KEY,
+    wert            VARCHAR(1000) NULL,
+    geaendert_at    DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

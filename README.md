@@ -12,7 +12,13 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 2. `.env.example` nach `.env` kopieren und ausfüllen: Datenbank, `ADMIN_USERNAME`, `ADMIN_PASSWORD` (min. 10 Zeichen), optional `APP_URL` und `NC_URL`.
 3. `https://<domain>/install.php` aufrufen (Anmeldung mit DB-Benutzer und DB-Passwort aus der `.env`). Das Skript legt `APP_KEY`, die Tabellen und den Admin an. Man kann es gefahrlos mehrfach ausführen.
 4. `install.php` vom Server löschen und `ADMIN_PASSWORD` aus der `.env` entfernen.
-5. Als Admin anmelden und unter **Admin** Konten für das Team anlegen.
+5. Als Admin anmelden. `install.php` legt die erste Organisation an (Name aus `ORG_NAME`, Standard «Pfadi Riko») und macht den Admin zu ihrem Admin. Unter **Organisation** Konten für das Team anlegen.
+
+## Organisationen und Rollen
+- **Systemadmin** (`users.role = admin`): sieht alles, verwaltet unter **Admin** die Crawler, alle Organisationen und alle Konten.
+- **Organisation**: hat eigene Mitglieder und Pläne. Ihre **Admins** nehmen Mitglieder auf, legen Konten an, setzen Passwörter (nur für Konten, die allein zu ihren Organisationen gehören) und wählen den Standardladen. In allen Plänen der Organisation sind sie «Verantwortlich».
+- **Plan**: Verantwortlich, Mitglied oder Gast wie bisher. Ins Plan-Team kommen nur Mitglieder der Organisation.
+- Rezepte, Artikel und Preise teilen sich alle Organisationen.
 
 ## Updates
 Neue Dateien hochladen, `install.php` kurz wieder hochladen und aufrufen (spielt Schemaänderungen ein), danach wieder löschen.
@@ -32,7 +38,14 @@ netcup CCP → Cronjobs → «PHP-Skript», täglich (z.B. 04:30):
 
     php /pfad/zur/app/cron.php
 
-Wenn nur URL-Aufrufe möglich sind: In der `.env` `CRON_TOKEN` setzen und `https://<domain>/cron.php?token=<CRON_TOKEN>` aufrufen lassen. `PREISE_MAX_PRO_LAUF` (Standard 150) begrenzt die Abrufe pro Lauf, `PREISE_PAUSE` (Sekunden, Standard 2) ist die Pause zwischen den Abrufen. Admins können unter **Preise** auch «Jetzt aktualisieren» drücken.
+Wenn nur URL-Aufrufe möglich sind: In der `.env` `CRON_TOKEN` setzen und `https://<domain>/cron.php?token=<CRON_TOKEN>` aufrufen lassen. `PREISE_MAX_PRO_LAUF` (Standard 150) begrenzt die Abrufe pro Lauf, `PREISE_PAUSE` (Sekunden, Standard 2) ist die Pause zwischen den Abrufen. Beides lässt sich unter **Admin → Crawler → Einstellungen** pro Laden überschreiben. Während eines Full Syncs lohnt sich ein zusätzlicher stündlicher Cronjob; er tut nichts, wenn nichts ansteht.
+
+### Admin → Crawler (nur Systemadmins)
+Pro Laden: Zahlen, tägliche Preise an/aus, Preise jetzt aktualisieren, Kategorien, Protokoll, Einstellungen und, falls ein Laden eine Anmeldung braucht, **Zugangsdaten** (verschlüsselt gespeichert).
+
+**Full Sync** liest alle Produkte eines Ladens ein. Er läuft in Etappen (keine Hintergrundprozesse auf netcup): solange die Admin-Seite offen ist und bei jedem Cronjob. Die Warteschlange steht in der Datenbank. Man kann pausieren, fortsetzen, abbrechen und einzelne Seiten überspringen. `SYNC_MAX_SEITEN` (Standard 5000) begrenzt die Seiten pro Sync.
+- **Server-Sync (Aldi)**: Produkt-Sitemap plus alle Kategorieseiten mit Seitenumbruch. Am Schluss werden die Kategorien in die tägliche Aktualisierung aufgenommen.
+- **Browser-Sync (Migros, Coop)**: Der Server holt nur die Liste der Kategorien (Migros: Sitemap; Coop: ab Startseite, neue Kategorien meldet das Lesezeichen). Man öffnet die Seiten im eigenen Browser und klickt das Lesezeichen; «Nächste Seite →» führt durch die Warteschlange. Lebensmittel kommen zuerst.
 
 ### Grenzen der Läden
 Die Abfrage meldet sich ehrlich als `riko-menu/1.0` an, hält sich an die robots.txt und umgeht keinen Bot-Schutz.
@@ -40,4 +53,4 @@ Die Abfrage meldet sich ehrlich als `riko-menu/1.0` an, hält sich an die robots
 - **Coop**: Die Seiten sind mit einem Captcha (DataDome) geschützt. Der automatische Abruf endet mit «gesperrt».
 - **Migros**: Die Preise lädt die Seite erst im Browser nach. Der Server sieht keine Preise.
 
-Für Coop und Migros gibt es das Lesezeichen **«Preis → Riko»** (unter **Preise**, in die Lesezeichenleiste ziehen). Man öffnet die Produkt- oder Kategorieseite im eigenen Browser und klickt das Lesezeichen. Die App übernimmt dann alle Produkte mit Preis von dieser Seite.
+Für Coop und Migros gibt es das Lesezeichen **«Preis → Riko»** (unter **Preise** oder **Admin → Crawler**, in die Lesezeichenleiste ziehen). Man öffnet die Produkt- oder Kategorieseite im eigenen Browser und klickt das Lesezeichen. Es scrollt die Seite durch, damit alle Produkte laden, öffnet die App in einem zweiten Fenster und übergibt die Daten per `postMessage`. Die App muss dort angemeldet sein, und der Browser muss Popups von der Shop-Seite erlauben. Ein Login bei Coop oder Migros hilft gegen den Bot-Schutz nicht; darum gibt es dort keine Zugangsdaten. Die Shops lassen sich nicht in die App einbetten (iframe), darum läuft alles im eigenen Browserfenster.
