@@ -1,6 +1,7 @@
 // Admin-Bereich des ganzen Tools (nur Systemadmins): Crawler, Organisationen, Benutzer
 import { S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, zeit } from './core.js';
 import { statusPill, alter, lesezeichenKnopf, lesezeichenVerdrahten } from './preise.js';
+import { sammlerUrl } from './sammler.js';
 
 const TABS = [['crawler', 'Crawler'], ['orgs', 'Organisationen'], ['benutzer', 'Benutzer']];
 const MODUS_TEXT = { server: 'Server-Sync', browser: 'Browser-Sync', '': 'von Hand' };
@@ -49,6 +50,9 @@ function shopKarteRendern(s) {
   const zz = s.zaehler;
   const anteil = zz && zz.total ? Math.round((100 * (zz.total - zz.offen)) / zz.total) : 0;
   const treibt = SCHRITT_LAEUFT.has(s.code);
+  // Browser-Sync: der Server tut nichts; er wartet, bis das Lesezeichen im Browser Seiten liefert
+  const browserAktiv = sy && sy.schritt_at && Date.now() - new Date(sy.schritt_at.replace(' ', 'T') + 'Z') < 3 * 60000;
+  const syncText = (st) => (sy && sy.modus === 'browser' && st === 'laeuft' ? (browserAktiv ? 'läuft im Browser' : 'wartet auf das Lesezeichen') : SYNC_TEXT[st] || st);
 
   el.innerHTML = `
     <div class="zeile-flex">
@@ -69,7 +73,7 @@ function shopKarteRendern(s) {
     ${s.sync_modus ? `<div class="sync-box">
       <div class="zeile-flex">
         <b>Full Sync</b>
-        ${sy ? `${statusPill(sy.status === 'fertig' ? 'ok' : sy.status)} <span class="unter">${esc(SYNC_TEXT[sy.status] || sy.status)} · gestartet ${esc(zeit(sy.gestartet_at))}${sy.gestartet_von ? ' von ' + esc(sy.gestartet_von) : ''}</span>` : '<span class="unter">noch nie gelaufen</span>'}
+        ${sy ? `${sy.modus === 'browser' && sy.status === 'laeuft' && !browserAktiv ? '<span class="pill warn">wartet</span>' : statusPill(sy.status === 'fertig' ? 'ok' : sy.status)} <span class="unter">${esc(syncText(sy.status))} · gestartet ${esc(zeit(sy.gestartet_at))}${sy.gestartet_von ? ' von ' + esc(sy.gestartet_von) : ''}</span>` : '<span class="unter">noch nie gelaufen</span>'}
         <span class="spacer"></span>
         ${laufend ? `
           ${sy.status === 'laeuft' ? '<button class="btn klein" data-c="pausieren">Pausieren</button>' : '<button class="btn klein primaer" data-c="fortsetzen">Fortsetzen</button>'}
@@ -96,6 +100,10 @@ function shopKarteRendern(s) {
       <span class="unter">${s.lauf && s.sync_modus === 'server' ? `Letzter Preislauf ${esc(alter(s.lauf.gestartet_at))} ${statusPill(s.lauf.status)}` : ''}${s.browser_import ? `${s.lauf && s.sync_modus === 'server' ? ' · ' : ''}Letzter Lesezeichen-Import ${esc(alter(s.browser_import))}` : ''}</span>
     </div>`;
   lesezeichenVerdrahten(el);
+  $$('[data-sammler-lz]', el).forEach((a) => {
+    a.href = sammlerUrl();
+    a.onclick = (ev) => { ev.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken.', '', 6000); };
+  });
   $$('[data-c]', el).forEach((b) => { b.onclick = (ev) => crawlerAktion(s, b.dataset.c, ev); });
   $$('[data-oeffnen]', el).forEach((b) => { b.onclick = () => window.open(b.dataset.oeffnen, 'riko_shop'); });
   $$('[data-skip]', el).forEach((b) => {
@@ -109,7 +117,15 @@ function shopKarteRendern(s) {
 function browserWarteschlange(s) {
   const n = s.naechste;
   return `<div class="browser-sync">
-    <p class="unter" style="margin:8px 0">So geht's: Lesezeichen in die Leiste ziehen, eine Seite des Ladens öffnen (z.B. «Erste offene Seite»), Lesezeichen anklicken, dann <b>«▶ Automatisch weiter»</b>. Das Lesezeichen arbeitet die Warteschlange im eigenen Browser ab (Bereich wählbar: nur Lebensmittel, mit Haushalt, alles), mit fester Pause zwischen den Seiten. Den Tab offen und im Vordergrund lassen; das App-Fenster muss angemeldet bleiben. Zeigt der Laden eine Sicherheitsprüfung, hält der Lauf an, bis du sie selbst gelöst hast.</p>
+    <p class="unter" style="margin:8px 0 4px">${esc(s.name)} lässt keine Abrufe vom Server zu. Diese Warteschlange arbeitet darum <b>dein Browser</b> ab, und zwar erst, wenn du das Lesezeichen startest:</p>
+    <ol class="unter" style="margin:0 0 8px;padding-left:20px">
+      <li>Das Lesezeichen «Preis → Riko» unten <b>neu</b> in die Lesezeichenleiste ziehen (ältere Versionen kennen den Sync nicht).</li>
+      <li>«Erste offene Seite öffnen →» klicken. ${esc(s.name)} öffnet sich in einem neuen Tab.</li>
+      <li>Dort das Lesezeichen anklicken, warten, bis das Riko-Fenster erscheint, und <b>«▶ Automatisch weiter»</b> wählen.</li>
+      <li>Den Tab offen lassen. Der Fortschritt erscheint hier. Bei einer Sicherheitsprüfung hält der Lauf an, bis du sie selbst gelöst hast.</li>
+    </ol>
+    ${s.sammler ? `<div class="hinweis info" style="margin-bottom:8px"><div>Einfacher für ${esc(s.name)}: Das Lesezeichen <b>«${esc(s.name)}-Sortiment → Riko»</b> liest das ganze Lebensmittel-Sortiment direkt (Kategorien wählen, «Sammeln starten»), ohne Warteschlange.
+      <div class="zeile-flex" style="margin-top:6px"><a class="btn lesezeichen" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><span class="unter">← in die Lesezeichenleiste ziehen</span></div></div></div>` : ''}
     <div class="zeile-flex" style="margin-bottom:8px">${lesezeichenKnopf()}${n.length ? `<button class="btn klein primaer" data-oeffnen="${esc(n[0].url)}">Erste offene Seite öffnen →</button>` : ''}<span class="unter">${s.zaehler.browser_offen} offen</span></div>
     ${n.length ? `<div class="warteschlange">${n.slice(0, 12).map((u) => `<div class="liste-zeile zeile-flex"><span style="flex:1;min-width:0">${esc(u.name)} <span class="unter klein-text">${esc(u.url.replace(/^https:\/\/[^/]+/, ''))}</span></span>
       <button class="btn klein" data-oeffnen="${esc(u.url)}">Öffnen</button><button class="mini" data-skip="${u.id}" title="Überspringen">⤼</button></div>`).join('')}</div>` : ''}
