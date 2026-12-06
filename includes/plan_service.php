@@ -122,6 +122,7 @@ function plan_oeffentlich(array $plan): array
         'tage_anzahl' => plan_tage_anzahl($plan),
         'personen' => (int) $plan['personen'],
         'laden' => $plan['laden'] ?? null,
+        'laeden' => plan_laeden_auswahl($plan),
         'migros_region' => $plan['migros_region'] ?? null,
         'nc_ordner' => $plan['nc_fileid'] ? ['fileid' => $plan['nc_fileid'], 'pfad' => $plan['nc_pfad']] : null,
         'export_status' => $plan['export_status'],
@@ -286,6 +287,14 @@ function plan_meta_speichern(array $plan, array $user, array $d): void
             if ($region !== null) { migros_region_vormerken($region); }
             $p['migros_region'] = $region;
         }
+        if (array_key_exists('laeden', $d)) {
+            $laeden = laeden_pruefen($d['laeden']);
+            // Der Standardladen («Preise von») muss zu den Laeden des Plans gehoeren, sonst: guenstigster
+            $laden = $plan['laden'] ?? null;
+            if ($laeden !== null && $laden !== null && $laden !== 'eigen' && !in_array($laden, $laeden, true)) { $laden = null; }
+            db_exec('UPDATE plaene SET laeden = ?, laden = ? WHERE id = ?', [$laeden === null ? null : implode(',', $laeden), $laden, $id]);
+            $p['laeden'] = $laeden;
+        }
         verlauf($id, $user['id'], 'plan_bearbeitet', $p);
     });
 }
@@ -305,8 +314,8 @@ function plan_kopieren(array $plan, array $user, array $d): int
     $alt = (int) $plan['id'];
 
     return db_transaktion(static function () use ($plan, $user, $name, $start, $ende, $alt) {
-        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, migros_region, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-            [$plan['org_id'], $name, $plan['beschreibung'], $start, $ende, $plan['personen'], $plan['laden'] ?? null, $plan['migros_region'] ?? null, $user['id'], jetzt(), jetzt(), jetzt()]);
+        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, laeden, migros_region, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [$plan['org_id'], $name, $plan['beschreibung'], $start, $ende, $plan['personen'], $plan['laden'] ?? null, $plan['laeden'] ?? null, $plan['migros_region'] ?? null, $user['id'], jetzt(), jetzt(), jetzt()]);
         $neu = db_id();
         db_exec('INSERT INTO plan_mitglieder (plan_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$neu, $user['id'], 'manager', jetzt()]);
 

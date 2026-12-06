@@ -145,6 +145,11 @@ if ($ok) {
             db()->exec('ALTER TABLE plaene ADD COLUMN migros_region VARCHAR(10) NULL AFTER laden');
             $meldungen[] = ['ok', 'Migration: Spalte plaene.migros_region angelegt'];
         }
+        // Dez 2026: Laeden, in denen ein Plan einkauft (Komma-Liste, NULL = alle; von Hand erfasste Preise gelten immer)
+        if (spalte_fehlt('plaene', 'laeden')) {
+            db()->exec('ALTER TABLE plaene ADD COLUMN laeden VARCHAR(200) NULL AFTER laden');
+            $meldungen[] = ['ok', 'Migration: Spalte plaene.laeden angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];

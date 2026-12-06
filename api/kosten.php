@@ -6,6 +6,9 @@
  * GET  ?aktion=bestellliste&id=&laden=&von=&bis=        -> Bestellliste (von/bis = Tag-Offsets)
  * GET  ?aktion=bestellliste&...&format=csv              -> Datei-Download
  * POST ?aktion=laden&id=        {laden}                 Standard-Laden des Plans (planen); leer = guenstigster
+ *
+ * Kauft ein Plan nur in bestimmten Laeden ein (plaene.laeden), rechnen Kosten und Bestellliste nur mit deren
+ * Produkten und den von Hand erfassten Preisen («Eigener Laden»).
  */
 
 declare(strict_types=1);
@@ -41,6 +44,8 @@ switch ($aktion) {
         nur_post();
         $plan = plan_pruefen($id, $u, 'planen');
         $laden = laden_pruefen((string) ($e['laden'] ?? ''));
+        $erlaubt = plan_laeden($plan);
+        if ($laden !== null && $erlaubt !== null && !in_array($laden, $erlaubt, true)) { fehler('Dieser Laden ist im Plan nicht ausgewählt'); }
         db_exec('UPDATE plaene SET laden = ? WHERE id = ?', [$laden, $id]);
         verlauf($id, $u['id'], 'laden_gesetzt', $laden ?? 'guenstigst');
         json_antwort(['laden' => $laden]);

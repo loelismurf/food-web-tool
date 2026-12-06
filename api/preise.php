@@ -21,6 +21,9 @@
  * GET  ?aktion=ohne_zuordnung                      -> Artikel ohne Produkt
  * GET  ?aktion=laeufe                              -> letzte Aktualisierungen
  * GET  ?aktion=rezept_kosten&id=&laden=
+ *
+ * plan=<id> (bei produkte, zuordnung, zuordnen, status): nur Produkte der Laeden dieses Plans (plaene.laeden)
+ * und von Hand erfasste Preise; braucht Leserecht im Plan.
  */
 
 declare(strict_types=1);
@@ -40,12 +43,18 @@ function artikel_aus_eingabe(array $e): int
     return artikel_id_fuer($name, (string) ($e['einheit'] ?? ''));
 }
 
+/** Laeden-Filter aus ?plan= bzw. {plan}: null = alle Laeden */
+function plan_shops_filter(array $u, $planId): ?array
+{
+    return empty($planId) ? null : plan_laeden(plan_pruefen((int) $planId, $u, 'lesen'));
+}
+
 switch ($aktion) {
     case 'shops':
         json_antwort(['shops' => shops_uebersicht(), 'cron' => ['token' => env('CRON_TOKEN') !== null, 'letzter' => app_status('cron_letzter')['geaendert_at'] ?? db_wert("SELECT MAX(gestartet_at) FROM shop_laeufe WHERE art = 'cron'")]]);
 
     case 'produkte':
-        json_antwort(['produkte' => produkte_suchen((string) ($_GET['q'] ?? ''), ($_GET['shop'] ?? '') ?: null, (int) ($_GET['limit'] ?? 100), !empty($_GET['ohne']))]);
+        json_antwort(['produkte' => produkte_suchen((string) ($_GET['q'] ?? ''), ($_GET['shop'] ?? '') ?: null, (int) ($_GET['limit'] ?? 100), !empty($_GET['ohne']), plan_shops_filter($u, $_GET['plan'] ?? null))]);
 
     case 'produkt':
         $id = (int) ($_GET['id'] ?? 0);
@@ -86,13 +95,14 @@ switch ($aktion) {
         json_antwort(sammler_abschluss($e));
 
     case 'zuordnung':
-        json_antwort(artikel_zuordnung((int) ($_GET['artikel_id'] ?? 0), ($_GET['q'] ?? '') !== '' ? (string) $_GET['q'] : null));
+        json_antwort(artikel_zuordnung((int) ($_GET['artikel_id'] ?? 0), ($_GET['q'] ?? '') !== '' ? (string) $_GET['q'] : null, plan_shops_filter($u, $_GET['plan'] ?? null)));
 
     case 'zuordnen':
         nur_post();
         $aid = artikel_aus_eingabe($e);
+        $shops = plan_shops_filter($u, $e['plan'] ?? null);
         zuordnung_setzen($aid, (int) ($e['produkt_id'] ?? 0), (string) ($e['art'] ?? 'manuell'), !empty($e['bevorzugt']));
-        json_antwort(artikel_zuordnung($aid));
+        json_antwort(artikel_zuordnung($aid, null, $shops));
 
     case 'auto_zuordnen':
         nur_post();
@@ -104,7 +114,7 @@ switch ($aktion) {
         json_antwort(['ok' => true]);
 
     case 'status':
-        json_antwort(['status' => (object) artikel_preisstatus(explode('|', (string) ($_GET['namen'] ?? '')))]);
+        json_antwort(['status' => (object) artikel_preisstatus(explode('|', (string) ($_GET['namen'] ?? '')), plan_shops_filter($u, $_GET['plan'] ?? null))]);
 
     case 'ohne_zuordnung':
         json_antwort(['artikel' => artikel_ohne_zuordnung()]);

@@ -1,9 +1,11 @@
 // Plan-Tabs «Kosten» (pro Menue, pro Tag, Hochrechnung Lager) und «Bestellliste» (pro Laden)
 import { $, $$, esc, api, toast, dPlus, datum, datumKurz, wochentag, zeit } from './core.js';
 import { mengeText, zahlText } from './mengen.js';
-import { shopsLaden, shopPill, chf, artikelZuordnenDialog } from './preise.js';
+import { shopsLaden, shopPill, chf, artikelZuordnenDialog, planShops, planShopsText } from './preise.js';
 
 const tagText = (plan, t) => `${wochentag(dPlus(plan.start_datum, t))} ${datumKurz(dPlus(plan.start_datum, t))}`;
+// Nur die Laeden des Plans (plus «Eigener Laden»)
+const planLadenListe = (shops, plan) => { const nur = planShops(plan); return nur ? shops.filter((s) => nur.includes(s.code)) : shops; };
 const ladenWahl = (shops, aktuell, mitGuenstigst) => `${mitGuenstigst ? `<option value="" ${!aktuell ? 'selected' : ''}>Günstigster Laden</option>` : ''}${shops.map((s) => `<option value="${esc(s.code)}" ${s.code === aktuell ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
 
 // ======================================================================= Kosten
@@ -11,8 +13,8 @@ export async function kostenRendern(P, kannPlanen) {
   const ziel = $('#plan-inhalt');
   const plan = P.daten.plan;
   ziel.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
-  const shops = await shopsLaden();
-  const laden = plan.laden || '';
+  const shops = planLadenListe(await shopsLaden(), plan);
+  const laden = shops.some((s) => s.code === plan.laden) ? plan.laden : '';
   const k = await api(`api/kosten.php?aktion=kosten&id=${plan.id}&laden=${encodeURIComponent(laden)}`);
   const g = k.gesamt;
   const typName = (id) => P.daten.typen.find((t) => t.id === id)?.name || '';
@@ -27,7 +29,7 @@ export async function kostenRendern(P, kannPlanen) {
     <div class="zeile-flex" style="margin-bottom:14px">
       <label class="unter">Preise von</label>
       <select class="eingabe" id="k-laden" style="width:auto">${ladenWahl(shops, laden, true)}</select>
-      <span class="unter">${k.preisstand ? 'Preisstand ' + esc(zeit(k.preisstand)) : 'Noch keine Preise gespeichert'} · Migros-Region ${esc(k.region.name)} (<a href="#/plan/${plan.id}/einstellungen">ändern</a>) · <a href="#/preise">Preise verwalten</a></span>
+      <span class="unter">Einkauf bei ${esc(planShopsText(plan))} (<a href="#/plan/${plan.id}/einstellungen">ändern</a>) · ${k.preisstand ? 'Preisstand ' + esc(zeit(k.preisstand)) : 'Noch keine Preise gespeichert'} · Migros-Region ${esc(k.region.name)} (<a href="#/plan/${plan.id}/einstellungen">ändern</a>) · <a href="#/preise">Preise verwalten</a></span>
     </div>
     <div class="kpi-raster">
       <div class="karte kpi-karte"><div class="t">Kosten geplant</div><div class="w">CHF ${chf(g.kosten)}</div><div class="unter">${g.zeilen_mit_preis} von ${g.zeilen} Mengen mit Preis</div></div>
@@ -54,7 +56,7 @@ export async function kostenRendern(P, kannPlanen) {
     if (kannPlanen) { try { await api(`api/kosten.php?aktion=laden&id=${plan.id}`, { body: { laden: wert } }); } catch (e) { toast(e.message, 'fehler'); } }
     kostenRendern(P, kannPlanen);
   };
-  $$('[data-zu]', ziel).forEach((b) => { b.onclick = async () => { await artikelZuordnenDialog({ id: Number(b.dataset.zu), name: b.firstChild.textContent.trim() }); kostenRendern(P, kannPlanen); }; });
+  $$('[data-zu]', ziel).forEach((b) => { b.onclick = async () => { await artikelZuordnenDialog({ id: Number(b.dataset.zu), name: b.firstChild.textContent.trim() }, plan); kostenRendern(P, kannPlanen); }; });
   $$('tr[data-mz]', ziel).forEach((tr) => {
     tr.onclick = () => {
       const offen = tr.nextElementSibling?.classList.contains('mz-detail');
@@ -65,7 +67,7 @@ export async function kostenRendern(P, kannPlanen) {
           <td class="r">${esc(mengeText(z.menge, z.einheit))}</td><td>${esc(z.name)} <span class="unter">${esc(z.quelle)}</span></td>
           <td>${z.produkt ? `${shopPill(z.produkt.shop)} <span class="unter">${esc(z.produkt.name)} ${z.produkt.packung_menge ? esc(mengeText(z.produkt.packung_menge, z.produkt.packung_einheit)) : ''} à ${chf(z.produkt.preis)}</span>` : `<button class="btn klein" data-zu2="${z.artikel_id}" data-n="${esc(z.name)}">${esc(z.grund)} – zuordnen</button>`}</td>
           <td class="r">${z.kosten !== null ? (z.ungefaehr ? 'ca. ' : '') + chf(z.kosten) : '–'}</td></tr>`).join('')}</tbody></table></td></tr>`);
-      $$('[data-zu2]', ziel).forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); await artikelZuordnenDialog({ id: Number(b.dataset.zu2), name: b.dataset.n }); kostenRendern(P, kannPlanen); }; });
+      $$('[data-zu2]', ziel).forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); await artikelZuordnenDialog({ id: Number(b.dataset.zu2), name: b.dataset.n }, plan); kostenRendern(P, kannPlanen); }; });
     };
   });
 }
@@ -77,8 +79,10 @@ export async function bestelllisteRendern(P) {
   const ziel = $('#plan-inhalt');
   const plan = P.daten.plan;
   ziel.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
-  const shops = await shopsLaden();
-  if (BL.planId !== plan.id) Object.assign(BL, { planId: plan.id, laden: plan.laden || 'coop', von: 0, bis: plan.tage_anzahl - 1 });
+  const shops = planLadenListe(await shopsLaden(), plan);
+  if (BL.planId !== plan.id) Object.assign(BL, { planId: plan.id, laden: plan.laden, von: 0, bis: plan.tage_anzahl - 1 });
+  // Laden muss zum Plan gehoeren (Auswahl kann sich in den Einstellungen geaendert haben)
+  if (!shops.some((s) => s.code === BL.laden)) BL.laden = (shops.find((s) => s.code !== 'eigen') || shops[0]).code;
   BL.bis = Math.min(BL.bis ?? plan.tage_anzahl - 1, plan.tage_anzahl - 1);
   const qs = `id=${plan.id}&laden=${encodeURIComponent(BL.laden)}&von=${BL.von}&bis=${BL.bis}`;
   const b = await api('api/kosten.php?aktion=bestellliste&' + qs);
@@ -122,5 +126,5 @@ export async function bestelllisteRendern(P) {
   $('#bl-von').onchange = () => { BL.von = Number($('#bl-von').value); BL.bis = Math.max(BL.von, BL.bis); bestelllisteRendern(P); };
   $('#bl-bis').onchange = () => { BL.bis = Number($('#bl-bis').value); BL.von = Math.min(BL.von, BL.bis); bestelllisteRendern(P); };
   $('#bl-druck').onclick = () => window.print();
-  $$('[data-zu]', ziel).forEach((btn) => { btn.onclick = async () => { await artikelZuordnenDialog({ id: Number(btn.dataset.zu), name: btn.dataset.n }); bestelllisteRendern(P); }; });
+  $$('[data-zu]', ziel).forEach((btn) => { btn.onclick = async () => { await artikelZuordnenDialog({ id: Number(btn.dataset.zu), name: btn.dataset.n }, plan); bestelllisteRendern(P); }; });
 }

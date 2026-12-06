@@ -72,6 +72,40 @@ function plan_migros_region(array $plan): string
     return $r && isset($regionen[$r]) ? $r : (string) shop_modul('migros')->standard_region();
 }
 
+/**
+ * Laeden, in denen ein Plan einkauft (plaene.laeden). Eingabe: Liste von Codes oder null = alle Laeden.
+ * 'eigen' (von Hand erfasste Preise) gilt immer und wird nicht gespeichert. -> Codes in SHOP_MODULE-Reihenfolge | null
+ */
+function laeden_pruefen($wert): ?array
+{
+    if ($wert === null) { return null; }
+    if (!is_array($wert)) { throw new AppFehler('Läden ungültig'); }
+    $codes = [];
+    foreach ($wert as $c) {
+        $c = trim((string) $c);
+        if ($c === '' || $c === 'eigen') { continue; }
+        shop_modul($c);
+        $codes[$c] = true;
+    }
+    return array_values(array_filter(SHOP_MODULE, static fn ($c) => isset($codes[$c])));
+}
+
+/** Auswahl eines Plans ohne 'eigen' (Anzeige/Einstellungen): null = alle Laeden */
+function plan_laeden_auswahl(array $plan): ?array
+{
+    $wert = $plan['laeden'] ?? null;
+    if ($wert === null) { return null; }
+    $set = array_flip(array_filter(explode(',', (string) $wert)));
+    return array_values(array_filter(SHOP_MODULE, static fn ($c) => $c !== 'eigen' && isset($set[$c])));
+}
+
+/** Erlaubte Laeden eines Plans inkl. 'eigen' (Filter fuer Produkte): null = alle Laeden */
+function plan_laeden(array $plan): ?array
+{
+    $a = plan_laeden_auswahl($plan);
+    return $a === null ? null : array_merge($a, ['eigen']);
+}
+
 function shop_fuer_url(string $url): ?ShopModul
 {
     foreach (shop_module() as $m) {
@@ -152,7 +186,8 @@ function produkt_laden(int $id): array
     return produkt_zeile($p);
 }
 
-function produkte_suchen(string $q, ?string $shop = null, int $limit = 50, bool $nurOhneZuordnung = false): array
+/** $shops: nur Produkte dieser Laeden (Laeden eines Plans), null = alle */
+function produkte_suchen(string $q, ?string $shop = null, int $limit = 50, bool $nurOhneZuordnung = false, ?array $shops = null): array
 {
     $where = [];
     $p = [];
@@ -164,6 +199,7 @@ function produkte_suchen(string $q, ?string $shop = null, int $limit = 50, bool 
         }
     }
     if ($shop) { $where[] = 'p.shop = ?'; $p[] = $shop; }
+    if ($shops !== null) { $where[] = 'p.shop IN (' . db_in($shops) . ')'; array_push($p, ...$shops); }
     if ($nurOhneZuordnung) { $where[] = "NOT EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.produkt_id = p.id AND ap.art <> 'abgelehnt')"; }
     $zeilen = db_alle('SELECT p.*, (SELECT GROUP_CONCAT(a.name ORDER BY a.name SEPARATOR \', \') FROM artikel_produkte ap JOIN artikel a ON a.id = ap.artikel_id
                                WHERE ap.produkt_id = p.id AND ap.art <> \'abgelehnt\') AS artikel_namen
@@ -606,7 +642,7 @@ function harmonie_produkt_punkte(array $artikelWoerter, string $produktName): fl
 }
 
 /** Kandidaten fuer einen Artikel: [{produkt..., punkte}] absteigend */
-function harmonie_kandidaten(string $artikelName, ?string $shop = null, int $limit = 10, ?string $suchtext = null): array
+function harmonie_kandidaten(string $artikelName, ?string $shop = null, int $limit = 10, ?string $suchtext = null, ?array $shops = null): array
 {
     $woerter = harmonie_woerter($suchtext ?? $artikelName);
     if (!$woerter) { return []; }
@@ -617,7 +653,8 @@ function harmonie_kandidaten(string $artikelName, ?string $shop = null, int $lim
     $where = implode(' OR ', array_fill(0, count($varianten), 'name LIKE ?'));
     $p = array_map(static fn ($v) => '%' . $v . '%', $varianten);
     if ($shop) { $p[] = $shop; }
-    $zeilen = db_alle("SELECT * FROM shop_produkte WHERE ($where)" . ($shop ? ' AND shop = ?' : '') . ' LIMIT 2000', $p);
+    if ($shops !== null) { array_push($p, ...$shops); }
+    $zeilen = db_alle("SELECT * FROM shop_produkte WHERE ($where)" . ($shop ? ' AND shop = ?' : '') . ($shops !== null ? ' AND shop IN (' . db_in($shops) . ')' : '') . ' LIMIT 2000', $p);
     $erg = [];
     foreach ($zeilen as $z) {
         $punkte = harmonie_produkt_punkte($woerter, $z['name']);
@@ -658,8 +695,11 @@ function auto_zuordnen(?int $artikelId = null): int
     return $neu;
 }
 
-/** Zuordnungen eines Artikels + Vorschlaege pro Laden */
-function artikel_zuordnung(int $artikelId, ?string $suchtext = null): array
+/**
+ * Zuordnungen eines Artikels + Vorschlaege pro Laden.
+ * $shops: nur diese Laeden zeigen (Laeden eines Plans); 'andere' zaehlt die ausgeblendeten Zuordnungen.
+ */
+function artikel_zuordnung(int $artikelId, ?string $suchtext = null, ?array $shops = null): array
 {
     $a = db_eins('SELECT * FROM artikel WHERE id = ?', [$artikelId]);
     if (!$a) { throw new AppFehler('Artikel nicht gefunden', 404); }
@@ -667,8 +707,15 @@ function artikel_zuordnung(int $artikelId, ?string $suchtext = null): array
         db_alle('SELECT p.*, ap.art, ap.bevorzugt, ap.punkte FROM artikel_produkte ap JOIN shop_produkte p ON p.id = ap.produkt_id WHERE ap.artikel_id = ? ORDER BY FIELD(p.shop, ' . db_in(SHOP_MODULE) . '), ap.bevorzugt DESC, p.name',
             array_merge([$artikelId], SHOP_MODULE)));
     $vergeben = array_column($zuordnungen, 'id');
-    $vorschlaege = array_values(array_filter(harmonie_kandidaten($a['name'], null, 30, $suchtext), static fn ($k) => !in_array($k['id'], $vergeben, true)));
+    $vorschlaege = array_values(array_filter(harmonie_kandidaten($a['name'], null, 30, $suchtext, $shops), static fn ($k) => !in_array($k['id'], $vergeben, true)));
+    $andere = 0;
+    if ($shops !== null) {
+        $andere = count(array_filter($zuordnungen, static fn ($z) => $z['art'] !== 'abgelehnt' && !in_array($z['shop'], $shops, true)));
+        $zuordnungen = array_values(array_filter($zuordnungen, static fn ($z) => in_array($z['shop'], $shops, true)));
+    }
     return [
+        'laeden' => $shops,
+        'andere' => $andere,
         'artikel' => artikel_zeile($a) + ['g_pro_stk' => $a['g_pro_stk'] === null ? null : (float) $a['g_pro_stk']],
         'zuordnungen' => array_values(array_filter($zuordnungen, static fn ($z) => $z['art'] !== 'abgelehnt')),
         'abgelehnt' => array_values(array_filter($zuordnungen, static fn ($z) => $z['art'] === 'abgelehnt')),
@@ -705,8 +752,9 @@ function artikel_g_pro_stk_setzen(int $artikelId, $wert): void
 
 /**
  * Preisstatus fuer Artikelnamen (Rezept-/Mahlzeitdialog): name => {artikel_id, zuordnungen, guenstigst: {shop, name, preis, packung}}
+ * $shops: nur Produkte dieser Laeden (Mahlzeitdialog eines Plans), null = alle
  */
-function artikel_preisstatus(array $namen): array
+function artikel_preisstatus(array $namen, ?array $shops = null): array
 {
     $namen = array_slice(array_values(array_unique(array_filter(array_map(static fn ($n) => trim((string) $n), $namen)))), 0, 300);
     if (!$namen) { return []; }
@@ -717,7 +765,8 @@ function artikel_preisstatus(array $namen): array
     $ids = array_map(static fn ($a) => (int) $a['id'], $artikel);
     $prod = [];
     foreach (db_alle("SELECT ap.artikel_id, p.* FROM artikel_produkte ap JOIN shop_produkte p ON p.id = ap.produkt_id
-                      WHERE ap.art <> 'abgelehnt' AND ap.artikel_id IN (" . db_in($ids) . ') ORDER BY p.preis IS NULL, p.preis', $ids) as $z) {
+                      WHERE ap.art <> 'abgelehnt' AND ap.artikel_id IN (" . db_in($ids) . ')'
+                      . ($shops !== null ? ' AND p.shop IN (' . db_in($shops) . ')' : '') . ' ORDER BY p.preis IS NULL, p.preis', array_merge($ids, $shops ?? [])) as $z) {
         $prod[(int) $z['artikel_id']][] = produkt_zeile($z);
     }
     foreach ($artikel as $a) {

@@ -16,6 +16,9 @@ export async function shopsLaden() {
   return SHOPS;
 }
 const shopVon = (code) => SHOPS?.find((s) => s.code === code) || { code, name: code, farbe: '#666' };
+/** Laeden eines Plans inkl. «Eigener Laden» (von Hand erfasste Preise gelten immer); null = alle */
+export const planShops = (plan) => (plan?.laeden ? [...plan.laeden, 'eigen'] : null);
+export const planShopsText = (plan) => planShops(plan)?.map((c) => shopVon(c).name).join(', ') || 'alle Läden';
 export const shopPill = (code) => { const s = shopVon(code); return `<span class="shop-pill" style="--f:${esc(s.farbe)}">${esc(s.name)}</span>`; };
 const packungText = (p) => (p.packung_menge ? mengeText(p.packung_menge, p.packung_einheit) : '');
 export const statusPill = (s) => `<span class="pill status-${esc(s || 'neu')}">${esc(STATUS_TEXT[s] || s || '–')}</span>`;
@@ -579,8 +582,8 @@ export async function produktPerUrl(ziel = {}) {
   }).versprechen;
 }
 
-/** Produkt bearbeiten / neues eigenes Produkt. ziel: {artikel_id|artikel_name, name} -> Produkt|true|null */
-export async function produktDialog(p, ziel = {}) {
+/** Produkt bearbeiten / neues eigenes Produkt. ziel: {artikel_id|artikel_name, name}, nurShops: Ladenauswahl begrenzen -> Produkt|true|null */
+export async function produktDialog(p, ziel = {}, nurShops = null) {
   await shopsLaden();
   const neu = !p;
   const d = p || { shop: 'eigen', name: ziel.name || '', marke: '', preis: null, packung_menge: null, packung_einheit: 'g', url: '' };
@@ -588,7 +591,7 @@ export async function produktDialog(p, ziel = {}) {
   const m = modal({
     titel: neu ? 'Eigener Preis' : `${shopPill(d.shop)} ${esc(d.name)}`,
     inhalt: `
-      ${neu ? `<div class="feld"><label>Laden</label><select class="eingabe" id="pd-shop">${SHOPS.map((s) => `<option value="${esc(s.code)}" ${s.code === d.shop ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      ${neu ? `<div class="feld"><label>Laden</label><select class="eingabe" id="pd-shop">${SHOPS.filter((s) => !nurShops || nurShops.includes(s.code)).map((s) => `<option value="${esc(s.code)}" ${s.code === d.shop ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
         <span class="hilfe">«Eigener Laden» für Bäckerei, Metzgerei, Grosshandel … Für Coop/Migros/Aldi besser «Produkt per Link».</span></div>` : ''}
       ${!neu && d.status !== 'ok' && d.meldung ? `<div class="hinweis warn" style="margin-bottom:12px">${statusPill(d.status)} ${esc(d.meldung)}</div>` : ''}
       <div class="raster-2">
@@ -635,12 +638,15 @@ export async function produktDialog(p, ziel = {}) {
 // ======================================================================= Zuordnung (Harmonisierung)
 /**
  * Dialog: welche Produkte gehoeren zu diesem Artikel? a: {id} oder {name} (legt den Artikel beim ersten Zuordnen an).
+ * plan: {id, laeden} – zeigt nur Produkte der Laeden dieses Plans (und von Hand erfasste Preise).
  * Promise wird beim Schliessen aufgeloest.
  */
-export async function artikelZuordnenDialog(a) {
+export async function artikelZuordnenDialog(a, plan = null) {
   await shopsLaden();
+  const nurShops = planShops(plan);
+  const pq = nurShops ? '&plan=' + plan.id : '';
   let artikelId = a.id || null;
-  let daten = artikelId ? await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId) : null;
+  let daten = artikelId ? await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId + pq) : null;
   let suche = '';
   const ziel = () => (artikelId ? { artikel_id: artikelId } : { artikel_name: a.name, einheit: a.einheit || '' });
   const name = daten?.artikel.name || a.name;
@@ -648,17 +654,18 @@ export async function artikelZuordnenDialog(a) {
     breit: true,
     titel: `Produkte für «${esc(name)}»`,
     inhalt: `<p class="unter" style="margin-top:0">Ein Artikel kann pro Laden ein oder mehrere Produkte haben. Die Kostenrechnung nimmt das bevorzugte (★), sonst das günstigste.</p>
+      ${nurShops ? `<div class="hinweis info" style="margin-bottom:12px">Dieser Plan kauft bei <b>${esc(planShopsText(plan))}</b> ein – nur deren Produkte und von Hand erfasste Preise stehen zur Verfügung (<a href="#/plan/${plan.id}/einstellungen">ändern</a>).</div>` : ''}
       <div id="za-inhalt"></div>`,
     knoepfe: [{ text: 'Fertig', klasse: 'primaer', wert: true }],
   });
   const el = m.el;
 
   async function neuLaden() {
-    if (artikelId) daten = await api(`api/preise.php?aktion=zuordnung&artikel_id=${artikelId}${suche ? '&q=' + encodeURIComponent(suche) : ''}`);
+    if (artikelId) daten = await api(`api/preise.php?aktion=zuordnung&artikel_id=${artikelId}${suche ? '&q=' + encodeURIComponent(suche) : ''}${pq}`);
     rendern();
   }
   async function zuordnen(produktId, art, bevorzugt = false) {
-    daten = await api('api/preise.php?aktion=zuordnen', { body: { ...ziel(), produkt_id: produktId, art, bevorzugt } });
+    daten = await api('api/preise.php?aktion=zuordnen', { body: { ...ziel(), produkt_id: produktId, art, bevorzugt, plan: nurShops ? plan.id : null } });
     artikelId = daten.artikel.id;
     if (suche) await neuLaden(); else rendern();
   }
@@ -674,7 +681,8 @@ export async function artikelZuordnenDialog(a) {
           <button class="mini stern ${p.bevorzugt ? 'an' : ''}" data-stern="${p.id}" title="Bevorzugt in diesem Laden">★</button>
           <button class="mini" data-prod="${p.id}" title="Preis bearbeiten">✎</button>
           <button class="mini" data-weg="${p.id}" data-art="${p.art}" title="${p.art === 'auto' ? 'Falscher Treffer – ablehnen' : 'Entfernen'}">×</button>
-        </div>`).join('')}</div>` : '<div class="unter leer-klein">Noch kein Produkt – die Kosten dieses Artikels fehlen.</div>'}
+        </div>`).join('')}</div>` : `<div class="unter leer-klein">Noch kein Produkt${nurShops ? ' in den Läden des Plans' : ''} – die Kosten dieses Artikels fehlen.</div>`}
+      ${daten?.andere ? `<div class="unter" style="margin-top:6px">${daten.andere} weitere Zuordnung(en) bei anderen Läden ausgeblendet.</div>` : ''}
       <div class="raster-2" style="margin-top:10px">
         <div class="feld"><label>Gewicht pro Stück (g, optional)</label><input class="eingabe r" id="za-gstk" inputmode="decimal" value="${daten?.artikel.g_pro_stk ?? ''}" placeholder="z.B. 500 für einen Zopf" ${artikelId ? '' : 'disabled'}>
           <span class="hilfe">Rechnet «Stk» im Rezept in g/ml der Packung um (und umgekehrt).</span></div>
@@ -700,7 +708,7 @@ export async function artikelZuordnenDialog(a) {
       suche = s.value.trim();
       if (!artikelId) {
         // Artikel existiert noch nicht: Produkte direkt suchen
-        const r = await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(suche || a.name));
+        const r = await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(suche || a.name) + pq);
         daten = { ...(daten || {}), zuordnungen: daten?.zuordnungen || [], vorschlaege: r.produkte.map((p) => ({ ...p, punkte: 1 })) };
         rendern();
       } else { await neuLaden(); }
@@ -716,7 +724,7 @@ export async function artikelZuordnenDialog(a) {
       if (p) { if (!artikelId) await artikelNachZuordnungFinden(); await neuLaden(); }
     };
     $('#za-eigen', el).onclick = async () => {
-      const p = await produktDialog(null, { ...ziel(), name });
+      const p = await produktDialog(null, { ...ziel(), name }, nurShops);
       if (p) { if (!artikelId) await artikelNachZuordnungFinden(); await neuLaden(); }
     };
   }
@@ -727,8 +735,8 @@ export async function artikelZuordnenDialog(a) {
   if (!daten) {
     // Artikel noch unbekannt (neue Zutat): Status nachschlagen, sonst Vorschlaege per Produktsuche
     await artikelNachZuordnungFinden();
-    if (artikelId) daten = await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId);
-    else daten = { artikel: { name: a.name }, zuordnungen: [], vorschlaege: (await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(a.name))).produkte.map((p) => ({ ...p, punkte: 1 })) };
+    if (artikelId) daten = await api('api/preise.php?aktion=zuordnung&artikel_id=' + artikelId + pq);
+    else daten = { artikel: { name: a.name }, zuordnungen: [], vorschlaege: (await api('api/preise.php?aktion=produkte&limit=30&q=' + encodeURIComponent(a.name) + pq)).produkte.map((p) => ({ ...p, punkte: 1 })) };
   }
   rendern();
   return m.versprechen;
@@ -738,13 +746,15 @@ export async function artikelZuordnenDialog(a) {
 /**
  * Fuegt in jede Zeile (zeilenSel) einen Knopf mit dem Preisstatus ein (Platzhalter .preis-badge muss existieren).
  * Klick oeffnet die Zuordnung. Wird nach Aenderungen erneut aufgerufen.
+ * plan: {id, laeden} – nur Produkte der Laeden dieses Plans zaehlen.
  */
-export async function preisBadges(root, zeilenSel) {
+export async function preisBadges(root, zeilenSel, plan = null) {
+  const pq = planShops(plan) ? '&plan=' + plan.id : '';
   const zeilen = $$(zeilenSel, root);
   const namen = [...new Set(zeilen.map((z) => $('[data-f=name]', z)?.value.trim()).filter(Boolean))];
   let status = {};
   if (namen.length) {
-    try { status = (await api('api/preise.php?aktion=status&namen=' + encodeURIComponent(namen.join('|')))).status; } catch { return; }
+    try { status = (await api('api/preise.php?aktion=status&namen=' + encodeURIComponent(namen.join('|')) + pq)).status; } catch { return; }
   }
   zeilen.forEach((z) => {
     const b = $('.preis-badge', z);
@@ -755,7 +765,7 @@ export async function preisBadges(root, zeilenSel) {
     if (!s || !s.zuordnungen) {
       b.className = 'preis-badge fehlt';
       b.textContent = 'CHF ?';
-      b.title = 'Kein Produkt/Preis – klicken zum Zuordnen';
+      b.title = `Kein Produkt/Preis${pq ? ' in den Läden des Plans' : ''} – klicken zum Zuordnen`;
     } else {
       const g = s.produkte.find((p) => p.preis !== null);
       b.className = 'preis-badge ' + (s.mit_preis ? 'ok' : 'fehlt');
@@ -764,8 +774,8 @@ export async function preisBadges(root, zeilenSel) {
     }
     b.onclick = async (e) => {
       e.preventDefault();
-      await artikelZuordnenDialog({ id: s?.artikel_id || null, name, einheit: $('[data-f=einheit]', z)?.value.trim() });
-      preisBadges(root, zeilenSel);
+      await artikelZuordnenDialog({ id: s?.artikel_id || null, name, einheit: $('[data-f=einheit]', z)?.value.trim() }, plan);
+      preisBadges(root, zeilenSel, plan);
     };
   });
 }

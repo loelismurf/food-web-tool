@@ -10,7 +10,7 @@ import {
 import { essenEffektiv, gruppenAnzahl, mengenSumme, mengeText, zahlLesen, zahlText } from './mengen.js';
 import { ncVerbinden, ordnerWaehlen } from './nc.js';
 import { kostenRendern, bestelllisteRendern } from './kosten.js';
-import { preisBadges } from './preise.js';
+import { preisBadges, shopsLaden, shopPill } from './preise.js';
 import { webRezeptDialog } from './import.js';
 
 const P = { id: null, daten: null, tab: 'wochenplan', geladenUm: 0, drag: null };
@@ -485,7 +485,7 @@ function mahlzeitDialog(m, tag, typId) {
     if (nurLesen) return;
     artikelAutocomplete($('[data-f=name]', zeile), $('[data-f=einheit]', zeile));
     $('[data-weg]', zeile).onclick = () => { zeile.remove(); mengenRendern(); };
-    $('[data-f=name]', zeile).addEventListener('change', () => preisBadges(el, '.art-zeile'));
+    $('[data-f=name]', zeile).addEventListener('change', () => preisBadges(el, '.art-zeile', P.daten.plan));
     $$('input', zeile).forEach((i) => i.addEventListener('input', mengenRendern));
     $$('input', zeile).forEach((i) => i.addEventListener('change', mengenRendern));
   };
@@ -611,7 +611,7 @@ function mahlzeitDialog(m, tag, typId) {
   }
   persSummary();
   mengenRendern();
-  preisBadges(el, '.art-zeile');
+  preisBadges(el, '.art-zeile', P.daten.plan);
   rezepteVorladen(e.rezepte.map((r) => r.rezept_id)).then(mengenRendern).catch(() => {});
   if (neu) setTimeout(() => $('#m-titel', el).focus(), 40);
 }
@@ -624,6 +624,27 @@ function regionFeld(m, dis) {
     <select class="eingabe" id="e-region" ${dis}><option value="">Wie Verein: ${esc(m.regionen[m.verein] || m.verein)}</option>
       ${regionen.map(([c, n]) => `<option value="${esc(c)}" ${m.region === c ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
     <div class="hilfe">Bestimmt Sortiment und regionale Preise der Migros (Gemüse, Brot …) in Kosten und Bestellliste. Eine neue Region liest der Crawler beim nächsten Lauf mit.</div></div>`;
+}
+
+/** Laeden, in denen der Plan einkauft: alle angekreuzt = alle Laeden (auch kuenftige). «Eigener Laden» gilt immer. */
+function laedenFeld() {
+  return `<div class="feld"><label>Einkaufen bei</label>
+    <div id="e-laeden"><span class="spinner"></span></div>
+    <div class="hilfe">Kosten, Bestellliste und Produktzuordnung in diesem Plan zeigen nur Produkte dieser Läden. Von Hand erfasste Preise («Eigener Laden») stehen immer zur Verfügung.</div></div>`;
+}
+async function laedenFeldFuellen(p, dis) {
+  const box = $('#e-laeden');
+  let shops;
+  try { shops = await shopsLaden(); } catch (e) { box.textContent = e.message; return; }
+  if (!box.isConnected) return;
+  box.innerHTML = `${shops.filter((s) => s.code !== 'eigen').map((s) => `<label class="check"><input type="checkbox" data-laden="${esc(s.code)}" ${!p.laeden || p.laeden.includes(s.code) ? 'checked' : ''} ${dis}> ${shopPill(s.code)}</label>`).join('')}
+    <label class="check" title="Von Hand erfasste Preise gelten immer"><input type="checkbox" checked disabled> ${shopPill('eigen')}</label>`;
+}
+/** -> null (alle Laeden) oder Liste der Codes */
+function laedenLesen() {
+  const boxen = $$('#e-laeden [data-laden]');
+  if (!boxen.length || boxen.every((b) => b.checked)) return null;
+  return boxen.filter((b) => b.checked).map((b) => b.dataset.laden);
 }
 
 function einstellungenRendern() {
@@ -648,6 +669,7 @@ function einstellungenRendern() {
           <label class="check"><input type="radio" name="e-mv" value="0"> auf ihrem Kalenderdatum lassen</label>
         </div>
         <div class="feld"><label>Beschreibung</label><textarea class="eingabe" id="e-beschr" rows="3" ${dis}>${esc(p.beschreibung || '')}</textarea></div>
+        ${laedenFeld()}
         ${regionFeld(P.daten.migros, dis)}
         ${v ? '<button class="btn primaer" id="e-plan-btn">Speichern</button>' : ''}
       </section>
@@ -695,6 +717,7 @@ function einstellungenRendern() {
     </div>`;
 
   // ---------- Plan
+  laedenFeldFuellen(p, dis);
   if (v) {
     $('#e-start').oninput = () => $('#e-verschieben').classList.toggle('versteckt', $('#e-start').value === p.start_datum);
     $('#e-plan-btn').onclick = async (ev) => {
@@ -704,6 +727,7 @@ function einstellungenRendern() {
         beschreibung: $('#e-beschr').value, mitverschieben: ($('input[name=e-mv]:checked')?.value ?? '1') === '1',
         migros_region: $('#e-region').value,
       };
+      if ($('#e-laeden [data-laden]')) daten.laeden = laedenLesen();
       spinnerBtn(btn, true);
       try {
         try {
