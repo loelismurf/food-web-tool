@@ -1,6 +1,7 @@
 // Preise: Laeden, lokal gespeicherte Produkte, Harmonisierung (Artikel <-> Produkte), Browser-Import
 import { S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, istAdmin, zeit, debounce } from './core.js';
 import { mengeText, zahlText } from './mengen.js';
+import { sammlerUrl } from './sammler.js';
 
 export const chf = (z) => (z === null || z === undefined ? '–' : Number(z).toFixed(2));
 const STATUS_TEXT = {
@@ -140,6 +141,10 @@ export async function zeigePreise() {
       <p class="unter">Manche Läden sperren automatische Abrufe (z.B. Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
       <div class="zeile-flex"><a class="btn lesezeichen" id="pr-lz" href="#" title="In die Lesezeichenleiste ziehen">🛒 Preis → Riko</a>
         <span class="unter">← in die Lesezeichenleiste ziehen (Ctrl+Shift+B blendet sie ein)</span></div>
+      <h2 style="margin-top:18px">Lesezeichen «Coop-Sortiment → Riko»</h2>
+      <p class="unter">Liest das ganze Lebensmittel-Sortiment von Coop (oder einzelne Kategorien) in deinem Browser: coop.ch öffnen, Lesezeichen anklicken, Kategorien wählen, «Sammeln starten». Es öffnet sich ein Riko-Fenster, das die Produkte speichert. Pro Seite 200 Produkte und 5 Sekunden Pause (wie es Coop in der robots.txt verlangt) – das ganze Sortiment dauert einige Minuten. Bei einer Sperre (Captcha) bricht es ab.</p>
+      <div class="zeile-flex"><a class="btn lesezeichen" id="pr-sammler" href="#" title="In die Lesezeichenleiste ziehen">🛒 Coop-Sortiment → Riko</a>
+        <span class="unter">← in die Lesezeichenleiste ziehen</span></div>
       <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'} Eingerichtet wird er als Cronjob auf dem Server (siehe README).</p>
     </section>
     ${ohne.length ? `<section class="karte pad" style="margin-top:16px">
@@ -158,6 +163,8 @@ export async function zeigePreise() {
 
   $('#pr-lz').href = lesezeichenUrl();
   $('#pr-lz').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf der Seite des Ladens anklicken.', '', 6000); };
+  $('#pr-sammler').href = sammlerUrl();
+  $('#pr-sammler').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken.', '', 6000); };
   $('#pr-url').onclick = () => produktPerUrl().then((p) => p && zeigePreise());
   $('#pr-eigen').onclick = () => produktDialog(null).then((p) => p && zeigePreise());
   if ($('#pr-lauf')) {
