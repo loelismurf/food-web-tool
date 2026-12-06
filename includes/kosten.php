@@ -401,13 +401,18 @@ function bestellliste_csv(array $b): string
     return $csv;
 }
 
-/** Kosten eines Rezepts fuer seine Portionen (fuer den Rezepteditor) */
-function rezept_kosten(int $rezeptId, ?string $laden): array
+/**
+ * Kosten eines Rezepts fuer seine Portionen (fuer den Rezepteditor).
+ * $plan (aus plan_pruefen): nur die Laeden und die Migros-Region dieses Plans, wie in plan_kosten.
+ */
+function rezept_kosten(int $rezeptId, ?string $laden, ?array $plan = null): array
 {
     $laden = laden_pruefen($laden);
     $r = rezept_laden($rezeptId);
     $aids = array_values(array_unique(array_column($r['zutaten'], 'artikel_id')));
-    $produkte = kosten_produkte($aids);
+    $erlaubt = $plan ? plan_laeden($plan) : null;
+    if ($laden !== null && $erlaubt !== null && !in_array($laden, $erlaubt, true)) { $laden = null; }
+    $produkte = kosten_produkte($aids, $plan ? plan_migros_region($plan) : null, $erlaubt);
     $gProStk = artikel_umrechnungen($aids);
     $summe = 0.0;
     $zeilen = [];

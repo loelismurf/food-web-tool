@@ -2,7 +2,7 @@
 import { S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, istAdmin, zeit, debounce, artikelAutocomplete, einheitenDatalist, autocomplete } from './core.js';
 import { mengeSkaliert, mengeText, zahlLesen } from './mengen.js';
 import { webRezeptDialog } from './import.js';
-import { preisBadges, artikelZuordnenDialog, chf } from './preise.js';
+import { preisBadges, artikelZuordnenDialog, chf, planShops, planShopsText, shopsLaden } from './preise.js';
 
 // ======================================================================= Liste
 export async function zeigeRezepte() {
@@ -39,11 +39,16 @@ export async function zeigeRezepte() {
 }
 
 // ======================================================================= Editor
-export async function zeigeRezept(id) {
+/** planId: Rezept aus einem Plan geoeffnet (#/rezepte/<id>/plan/<planId>) -> Preise nur aus den Laeden des Plans */
+export async function zeigeRezept(id, planId = null) {
   app.className = '';
   app.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
-  const r = id ? (await api('api/rezepte.php?aktion=laden&id=' + id)).rezept
+  const geladen = id ? await api('api/rezepte.php?aktion=laden&id=' + id + (planId ? '&plan=' + planId : '')) : null;
+  const r = geladen ? geladen.rezept
     : { id: null, name: '', portionen: 10, zubereitung: '', quelle: '', tags: '', zutaten: [], verwendet: 0 };
+  const plan = geladen?.plan || null;
+  if (plan) await shopsLaden(); // Namen der Laeden fuer den Hinweis
+  const nurShops = planShops(plan);
   const darfLoeschen = r.id && (istAdmin() || r.erstellt_von === S.me.user.id);
 
   const zutatZeile = (z = {}) => `<div class="zeile zut-zeile">
@@ -80,6 +85,7 @@ export async function zeigeRezept(id) {
         <div id="z-zutaten">${(r.zutaten.length ? r.zutaten : [{}, {}, {}]).map(zutatZeile).join('')}</div>
         <button class="btn klein" id="z-neu" style="margin-top:8px">+ Zutat</button>
         <div class="rezept-kosten unter" id="z-kosten"></div>
+        ${plan ? `<div class="hinweis info" style="margin-top:10px">Preise für den Plan «${esc(plan.name)}»${nurShops ? `: nur <b>${esc(planShopsText(plan))}</b>` : ''} (<a href="#/plan/${plan.id}/einstellungen">Läden ändern</a> · <a href="#/rezepte/${r.id}">alle Läden zeigen</a>)</div>` : ''}
         <p class="unter" style="margin-bottom:0">Tipp: Enter in der letzten Zeile fügt eine neue hinzu. Neue Zutaten werden automatisch als Artikel angelegt. «CHF» zeigt, ob ein Produkt mit Preis zugeordnet ist (Klick = zuordnen).</p>
       </section>
       <section class="karte pad">
@@ -98,13 +104,13 @@ export async function zeigeRezept(id) {
       $('.skaliert', z).textContent = pers && m !== null && !Number.isNaN(m) ? '→ ' + mengeText(mengeSkaliert(m, pers, portionen), $('[data-f=einheit]', z).value.trim()) : '';
     });
   };
-  const badges = debounce(() => preisBadges(liste, '.zut-zeile').then(kostenZeigen), 400);
+  const badges = debounce(() => preisBadges(liste, '.zut-zeile', plan).then(kostenZeigen), 400);
   const kostenZeigen = async () => {
     if (!r.id || S.dirty) { $('#z-kosten').textContent = ''; return; }
     try {
-      const k = await api('api/preise.php?aktion=rezept_kosten&id=' + r.id);
+      const k = await api('api/preise.php?aktion=rezept_kosten&id=' + r.id + (plan ? '&plan=' + plan.id : ''));
       $('#z-kosten').innerHTML = k.kosten > 0 || k.fehlend
-        ? `Kosten ca. <b>CHF ${chf(k.kosten)}</b> für ${k.portionen} Portionen (CHF ${chf(k.pro_portion)} pro Portion, günstigster Laden)${k.fehlend ? ` · ${k.fehlend} Zutat(en) ohne Preis` : ''}`
+        ? `Kosten ca. <b>CHF ${chf(k.kosten)}</b> für ${k.portionen} Portionen (CHF ${chf(k.pro_portion)} pro Portion, ${nurShops ? 'günstigster Laden des Plans' : 'günstigster Laden'})${k.fehlend ? ` · ${k.fehlend} Zutat(en) ohne Preis` : ''}`
         : '';
     } catch { /* ohne Kosten */ }
   };
@@ -159,7 +165,7 @@ export async function zeigeRezept(id) {
       } });
       S.dirty = false;
       toast('Rezept gespeichert', 'ok');
-      if (!r.id) location.hash = '#/rezepte/' + res.rezept.id; else zeigeRezept(res.rezept.id);
+      if (!r.id) location.hash = '#/rezepte/' + res.rezept.id; else zeigeRezept(res.rezept.id, plan?.id || null);
     } catch (e) {
       toast(e.message, 'fehler', 7000);
       spinnerBtn(btn, false);

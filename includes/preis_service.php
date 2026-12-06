@@ -588,14 +588,14 @@ function harmonie_stamm(string $w): string
     return $w;
 }
 
-/** -> Liste von Wortstaemmen */
-function harmonie_woerter(string $name): array
+/** -> Liste von Wortstaemmen ($mitStopp: auch Stoppwoerter, fuer zerlegte Komposita) */
+function harmonie_woerter(string $name, bool $mitStopp = false): array
 {
     static $stopp = null;
     $stopp ??= array_flip(array_map('harmonie_normal', HARMONIE_STOPP));
     $erg = [];
     foreach (explode(' ', harmonie_normal($name)) as $w) {
-        if (strlen($w) < 2 || isset($stopp[$w])) { continue; }
+        if (strlen($w) < 2 || (!$mitStopp && isset($stopp[$w]))) { continue; }
         $erg[] = harmonie_stamm($w);
     }
     return array_values(array_unique($erg));
@@ -605,8 +605,10 @@ function harmonie_woerter(string $name): array
  * Wie gut passt ein Produktname zum Artikelnamen? 0..1
  * Jedes Wort des Artikels muss im Produkt vorkommen (genau, oder als Ende eines zusammengesetzten Worts:
  * «Zopf» in «Butterzopf»; am Wortanfang zaehlt es nur schwach). Je weniger Zusatzwoerter das Produkt hat, desto besser.
+ * Ein zusammengesetztes Artikelwort zaehlt fast voll, wenn das Produkt beide Teile getrennt fuehrt
+ * («Naturejoghurt» = «Joghurt Nature»); $produktAlle sind dafuer die Woerter des Produkts samt Stoppwoertern.
  */
-function harmonie_punkte(array $artikelWoerter, array $produktWoerter): float
+function harmonie_punkte(array $artikelWoerter, array $produktWoerter, array $produktAlle = []): float
 {
     if (!$artikelWoerter || !$produktWoerter) { return 0.0; }
     $summe = 0.0;
@@ -617,7 +619,11 @@ function harmonie_punkte(array $artikelWoerter, array $produktWoerter): float
             // Deutsches Kompositum: der Kern steht hinten («Butterzopf» ist ein Zopf, «Milchschokolade» keine Milch)
             if (strlen($a) >= 4 && str_ends_with($p, $a)) { $best = max($best, 0.85); }
             elseif (strlen($a) >= 4 && str_starts_with($p, $a)) { $best = max($best, 0.35); }
-            elseif (strlen($p) >= 4 && str_ends_with($a, $p)) { $best = max($best, 0.3); }
+            elseif (strlen($p) >= 4 && str_ends_with($a, $p)) {
+                // Artikel «Naturejoghurt», Produkt «Joghurt Nature»: steht der vordere Teil auch im Produkt, ist es dasselbe
+                $rest = substr($a, 0, -strlen($p));
+                $best = max($best, strlen($rest) >= 3 && array_intersect([$rest, harmonie_stamm($rest)], $produktAlle) ? 0.95 : 0.3);
+            }
         }
         if ($best === 0.0) { return 0.0; }
         $summe += $best;
@@ -636,9 +642,9 @@ const HARMONIE_SCHWELLE = 0.6;
 function harmonie_produkt_punkte(array $artikelWoerter, string $produktName): float
 {
     $teile = preg_split('/\s+(?:mit|und|an|auf|in|nach|avec|et|&)\s+/iu', $produktName, 2);
-    $kopf = harmonie_punkte($artikelWoerter, harmonie_woerter($teile[0]));
+    $kopf = harmonie_punkte($artikelWoerter, harmonie_woerter($teile[0]), harmonie_woerter($teile[0], true));
     if (count($teile) === 1) { return $kopf; }
-    return max($kopf, round(harmonie_punkte($artikelWoerter, harmonie_woerter($produktName)) * 0.5, 3));
+    return max($kopf, round(harmonie_punkte($artikelWoerter, harmonie_woerter($produktName), harmonie_woerter($produktName, true)) * 0.5, 3));
 }
 
 /** Kandidaten fuer einen Artikel: [{produkt..., punkte}] absteigend */
@@ -649,7 +655,12 @@ function harmonie_kandidaten(string $artikelName, ?string $shop = null, int $lim
     // Vorfilter in SQL ueber das laengste Wort (Stamm, ohne Umlaute -> beide Schreibweisen)
     usort($woerter, static fn ($a, $b) => strlen($b) <=> strlen($a));
     $kern = substr($woerter[0], 0, max(3, min(6, strlen($woerter[0]))));
-    $varianten = array_unique([$kern, strtr($kern, ['ae' => 'ä', 'oe' => 'ö', 'ue' => 'ü'])]);
+    $kerne = [$kern];
+    // Kompositum im Artikel («Naturjoghurt»): das Produkt fuehrt den hinteren Teil oft als eigenes Wort («Joghurt Nature»)
+    if (strlen($woerter[0]) > 8) { $kerne[] = substr($woerter[0], -6); }
+    $varianten = [];
+    foreach ($kerne as $k) { array_push($varianten, $k, strtr($k, ['ae' => 'ä', 'oe' => 'ö', 'ue' => 'ü'])); }
+    $varianten = array_values(array_unique($varianten));
     $where = implode(' OR ', array_fill(0, count($varianten), 'name LIKE ?'));
     $p = array_map(static fn ($v) => '%' . $v . '%', $varianten);
     if ($shop) { $p[] = $shop; }
@@ -660,7 +671,9 @@ function harmonie_kandidaten(string $artikelName, ?string $shop = null, int $lim
         $punkte = harmonie_produkt_punkte($woerter, $z['name']);
         if ($punkte > 0) { $erg[] = produkt_zeile($z) + ['punkte' => $punkte]; }
     }
-    usort($erg, static fn ($a, $b) => [$b['punkte'], $a['preis'] === null ? 1 : 0] <=> [$a['punkte'], $b['preis'] === null ? 1 : 0]);
+    // gleich gute Treffer: mit Preis vor ohne, dann der guenstigere pro Basiseinheit
+    $proEinheit = static fn ($z) => $z['preis'] !== null && $z['packung_menge'] > 0 ? $z['preis'] / $z['packung_menge'] : INF;
+    usort($erg, static fn ($a, $b) => [$b['punkte'], $a['preis'] === null ? 1 : 0, $proEinheit($a)] <=> [$a['punkte'], $b['preis'] === null ? 1 : 0, $proEinheit($b)]);
     return array_slice($erg, 0, $limit);
 }
 

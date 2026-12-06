@@ -86,7 +86,7 @@ export async function route() {
   if (!S.me?.user) { renderLogin(); return; }
   try {
     if (teile[0] === 'plan' && teile[1]) await zeigePlan(Number(teile[1]), teile[2] || 'wochenplan');
-    else if (teile[0] === 'rezepte' && teile[1]) await zeigeRezept(teile[1] === 'neu' ? null : Number(teile[1]));
+    else if (teile[0] === 'rezepte' && teile[1]) await zeigeRezept(teile[1] === 'neu' ? null : Number(teile[1]), teile[2] === 'plan' ? Number(teile[3]) : null);
     else if (teile[0] === 'rezepte') await zeigeRezepte();
     else if (teile[0] === 'artikel') await zeigeArtikel();
     else if (teile[0] === 'preise') await zeigePreise();

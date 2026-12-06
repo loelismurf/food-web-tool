@@ -3,7 +3,7 @@
  * Rezepte und Artikel (global fuer alle angemeldeten Personen).
  *
  * GET  ?aktion=liste&q=
- * GET  ?aktion=laden&id=
+ * GET  ?aktion=laden&id=&plan=           plan: Rezept aus einem Plan geoeffnet -> plan {id, name, laeden} fuer die Preise
  * GET  ?aktion=mehrere&ids=1,2,3          -> {rezepte:{id: rezept}} (fuer Mengenvorschau)
  * POST ?aktion=speichern                  {id?, version?, name, portionen, zubereitung, quelle, tags, zutaten:[{name, menge, einheit, notiz}]}
  * POST ?aktion=loeschen                   {id}
@@ -29,7 +29,9 @@ switch ($aktion) {
         json_antwort(['rezepte' => rezepte_liste((string) ($_GET['q'] ?? ''))]);
 
     case 'laden':
-        json_antwort(['rezept' => rezept_laden((int) ($_GET['id'] ?? 0))]);
+        $plan = empty($_GET['plan']) ? null : plan_pruefen((int) $_GET['plan'], $u, 'lesen');
+        json_antwort(['rezept' => rezept_laden((int) ($_GET['id'] ?? 0)),
+            'plan' => $plan ? ['id' => (int) $plan['id'], 'name' => $plan['name'], 'laeden' => plan_laeden_auswahl($plan)] : null]);
 
     case 'mehrere':
         $ids = array_slice(array_unique(array_filter(array_map('intval', explode(',', (string) ($_GET['ids'] ?? ''))))), 0, 50);

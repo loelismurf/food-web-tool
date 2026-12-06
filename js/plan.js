@@ -464,7 +464,7 @@ function mahlzeitDialog(m, tag, typId) {
   const rezepteRendern = () => {
     const pers = aktuellePersonen();
     $('#m-rezepte', el).innerHTML = e.rezepte.length ? e.rezepte.map((r, i) => `<div class="zeile rez-zeile">
-        <a href="#/rezepte/${r.rezept_id}" target="_blank" rel="noopener" class="rez-name">${esc(r.name)}</a>
+        <a href="#/rezepte/${r.rezept_id}/plan/${P.daten.plan.id}" target="_blank" rel="noopener" class="rez-name">${esc(r.name)}</a>
         <span class="unter">Rezept für ${r.portionen}</span>
         <label class="unter">für <input class="eingabe r klein-zahl" type="number" min="0" data-rp="${i}" value="${r.personen ?? ''}" placeholder="${zahlText(pers)}" ${dis}> Port.</label>
         ${nurLesen ? '' : `<button class="mini" data-rweg="${i}" title="Entfernen">×</button>`}

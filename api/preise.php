@@ -22,8 +22,8 @@
  * GET  ?aktion=laeufe                              -> letzte Aktualisierungen
  * GET  ?aktion=rezept_kosten&id=&laden=
  *
- * plan=<id> (bei produkte, zuordnung, zuordnen, status): nur Produkte der Laeden dieses Plans (plaene.laeden)
- * und von Hand erfasste Preise; braucht Leserecht im Plan.
+ * plan=<id> (bei produkte, zuordnung, zuordnen, status, rezept_kosten): nur Produkte der Laeden dieses Plans
+ * (plaene.laeden) und von Hand erfasste Preise; braucht Leserecht im Plan.
  */
 
 declare(strict_types=1);
@@ -123,7 +123,8 @@ switch ($aktion) {
         json_antwort(['laeufe' => array_map('lauf_zeile', db_alle('SELECT * FROM shop_laeufe ORDER BY id DESC LIMIT 60'))]);
 
     case 'rezept_kosten':
-        json_antwort(rezept_kosten((int) ($_GET['id'] ?? 0), ($_GET['laden'] ?? '') ?: null));
+        json_antwort(rezept_kosten((int) ($_GET['id'] ?? 0), ($_GET['laden'] ?? '') ?: null,
+            empty($_GET['plan']) ? null : plan_pruefen((int) $_GET['plan'], $u, 'lesen')));
 }
 
 fehler('Unbekannte Aktion', 404);
