@@ -55,6 +55,9 @@ abstract class ShopModul
     /** Kann das Modul ueberhaupt automatisch abrufen? (eigen/manuell: nein) */
     public function kann_abrufen(): bool { return true; }
 
+    /** Mindestpause zwischen zwei Abrufen in Sekunden (Crawl-delay der robots.txt); gilt auch bei kleinerer Einstellung */
+    public function crawl_delay(): float { return 0.0; }
+
     /** Gehoert die URL zu diesem Laden? */
     public function erkennt(string $url): bool
     {
@@ -365,6 +368,14 @@ function shop_user_agent(): string
     return 'riko-menu/1.0 (Preisabfrage fuer Lagerplanung' . ($url ? '; +' . $url : '') . ')';
 }
 
+/** Standard-Header, ersetzt durch gleichnamige eigene Header (z.B. «Accept: application/json») */
+function shop_header_mischen(array $standard, array $eigene): array
+{
+    $name = static fn (string $h): string => strtolower(trim(explode(':', $h, 2)[0]));
+    $belegt = array_map($name, $eigene);
+    return array_merge(array_values(array_filter($standard, static fn ($h) => !in_array($name($h), $belegt, true))), $eigene);
+}
+
 /** GET mit ehrlichem User-Agent. -> ['status', 'body'] */
 function shop_http_get(string $url, array $header = []): array
 {
@@ -380,7 +391,7 @@ function shop_http_get(string $url, array $header = []): array
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_ENCODING => '',
         CURLOPT_USERAGENT => shop_user_agent(),
-        CURLOPT_HTTPHEADER => array_merge(['Accept: text/html,application/xhtml+xml,application/xml', 'Accept-Language: de-CH,de;q=0.9'], $header),
+        CURLOPT_HTTPHEADER => shop_header_mischen(['Accept: text/html,application/xhtml+xml,application/xml', 'Accept-Language: de-CH,de;q=0.9'], $header),
     ]);
     $body = curl_exec($ch);
     $err = curl_error($ch);

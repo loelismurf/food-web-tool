@@ -263,7 +263,7 @@ function sync_abarbeiten(array $s, float $maxSek, ?callable $log): array
     $start = microtime(true);
     $id = (int) $s['id'];
     $m = shop_modul($s['shop']);
-    $pause = shop_einstellung($s['shop'])['pause'];
+    $pause = max(shop_einstellung($s['shop'])['pause'], $m->crawl_delay());
     $arten = sync_server_arten($s['modus']);
     $n = 0;
     $log ??= static function (string $x): void {};
@@ -272,6 +272,11 @@ function sync_abarbeiten(array $s, float $maxSek, ?callable $log): array
     } catch (Throwable $e) {
         db_exec("UPDATE shop_syncs SET status = 'fehler', meldung = ?, beendet_at = ? WHERE id = ?", ['Anmeldung fehlgeschlagen: ' . mb_substr($e->getMessage(), 0, 900), jetzt(), $id]);
         return ['seiten' => 0, 'status' => 'fehler', 'meldung' => $e->getMessage()];
+    }
+    // Pause auch ueber Etappen hinweg einhalten (letzter Abruf = schritt_at)
+    if ($pause > 0 && $s['schritt_at']) {
+        $seit = time() - (int) strtotime($s['schritt_at'] . ' UTC');
+        if ($seit >= 0 && $seit < $pause) { usleep((int) (($pause - $seit) * 1e6)); }
     }
     // Abrufe brauchen bis ~25 s: nur anfangen, wenn sicher Zeit bleibt
     while (microtime(true) - $start < $maxSek - min(25.0, $maxSek / 2)) {
@@ -369,6 +374,7 @@ function liste_name_aus_url(string $url): string
     $teile = array_values(array_filter(explode('/', $pfad), static fn ($t) => $t !== '' && !preg_match('/^(\d+|[a-z]_?\d+|de|fr|it|en|k|c|category|produkte)$/i', $t)));
     $name = $teile ? ucfirst(str_replace('-', ' ', urldecode(end($teile)))) : $url;
     if (preg_match('/[?&]page=(\d+)/', $url, $m)) { $name .= ' (Seite ' . $m[1] . ')'; }
+    elseif (preg_match('/[?&]currentPage=(\d+)/', $url, $m)) { $name .= ' (Seite ' . ((int) $m[1] + 1) . ')'; } // zaehlt ab 0
     return mb_substr(trim($name), 0, 200);
 }
 

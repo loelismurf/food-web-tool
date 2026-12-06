@@ -473,17 +473,19 @@ export async function zeigePreise() {
       <section class="karte pad shop-karte" style="--f:${esc(s.farbe)}">
         <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${!s.automatisch ? '<span class="pill">von Hand</span>' : s.sync_modus === 'browser' ? '<span class="pill">per Lesezeichen</span>' : s.aktiv ? '<span class="pill">täglich automatisch</span>' : '<span class="pill warn">pausiert</span>'}</div>
         <div class="shop-zahlen"><div><b>${s.produkte}</b><span>Produkte</span></div><div><b>${s.mit_preis}</b><span>mit Preis</span></div><div><b>${s.zugeordnet}</b><span>zugeordnet</span></div></div>
-        ${s.sammler ? `<div class="unter">${s.lauf ? `Letzter Sammler-Lauf ${esc(zeit(s.lauf.gestartet_at))}: ${statusPill(s.lauf.status)} ${s.lauf.geprueft} Produkte` : 'Noch nie gesammelt'}</div>
+        ${s.sammler && s.sync_modus !== 'server' ? `<div class="unter">${s.lauf ? `Letzter Sammler-Lauf ${esc(zeit(s.lauf.gestartet_at))}: ${statusPill(s.lauf.status)} ${s.lauf.geprueft} Produkte` : 'Noch nie gesammelt'}</div>
           <p class="unter" style="margin:8px 0 6px">${esc(s.name)} sperrt Abrufe vom Server. Das ganze Sortiment liest das Lesezeichen in deinem Browser: ${esc(new URL(s.basis_url).host)} öffnen, Lesezeichen anklicken, «Sammeln starten».</p>
           <div class="zeile-flex"><a class="btn lesezeichen" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><span class="unter">← in die Lesezeichenleiste ziehen</span></div>
           <div class="unter" style="margin-top:6px"><a href="#/sammler">📄 Datei vom Lesezeichen importieren</a></div>`
         : s.automatisch ? (s.sync_modus === 'server' ? lauf(s.lauf) : `<div class="unter">${esc(s.sync_hinweis)}</div>`) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
         ${s.sync ? `<div class="unter">${statusPill(s.sync.status === 'fertig' ? 'ok' : s.sync.status)} ${esc(SYNC_TEXT[s.sync.status] || s.sync.status)}${s.sync.beendet_at ? ' ' + esc(alter(s.sync.beendet_at)) : ''}</div>` : ''}
+        ${s.sammler && s.sync_modus === 'server' ? `<details class="unter" style="margin-top:6px"><summary>Falls der Server gesperrt wird: Lesezeichen</summary>
+          <div class="zeile-flex" style="margin-top:6px"><a class="btn lesezeichen klein" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><a href="#/sammler">📄 Datei importieren</a></div></details>` : ''}
       </section>`).join('')}
     </div>
     <section class="karte pad" style="margin-top:16px">
       <h2>Lesezeichen «Preis → Riko»</h2>
-      <p class="unter">Manche Läden sperren automatische Abrufe (Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
+      <p class="unter">Manche Läden sperren automatische Abrufe oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
       <div class="zeile-flex">${lesezeichenKnopf()}
         <span class="unter">← in die Lesezeichenleiste ziehen (Ctrl+Shift+B blendet sie ein)</span></div>
       <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'}${admin ? ' Crawler, Full Sync und Zeitplan: <a href="#/admin/crawler">Admin › Crawler</a>.' : ''}</p>

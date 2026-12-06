@@ -53,8 +53,8 @@ function shops_uebersicht(): array
     }
     $erg = [];
     foreach (shop_module() as $code => $m) {
-        // Laeden mit Sammler: letzter Sammler-Lauf, sonst letzter Crawler-Lauf
-        $lauf = $m->hat_sammler()
+        // Laeden mit Sammler (ohne Server-Abruf): letzter Sammler-Lauf, sonst letzter Crawler-Lauf
+        $lauf = $m->hat_sammler() && $m->sync_modus() !== 'server'
             ? db_eins("SELECT * FROM shop_laeufe WHERE shop = ? AND art = 'browser' AND meldung LIKE 'Sortiment-Sammler%' ORDER BY id DESC LIMIT 1", [$code])
             : db_eins('SELECT * FROM shop_laeufe WHERE shop = ? AND art <> ? ORDER BY id DESC LIMIT 1', [$code, 'browser']);
         $erg[] = $m->info() + [
@@ -335,7 +335,7 @@ function preise_aktualisieren_laden(ShopModul $m, array $o, float $start, int $m
     $code = $m->code();
     $einst = shop_einstellung($code);
     $maxPro = (int) ($o['max_pro_shop'] ?? $einst['max_pro_lauf']);
-    $pause = (float) ($o['pause'] ?? $einst['pause']);
+    $pause = max((float) ($o['pause'] ?? $einst['pause']), $m->crawl_delay());
     $zeitUm = static fn () => microtime(true) - $start > $maxSek;
     $faellig = gmdate('Y-m-d H:i:s', time() - 20 * 3600);
     db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, status) VALUES (?,?,?,?)', [$code, $o['art'] ?? 'cron', jetzt(), 'laeuft']);
