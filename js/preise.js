@@ -475,7 +475,8 @@ export async function zeigePreise() {
         <div class="shop-zahlen"><div><b>${s.produkte}</b><span>Produkte</span></div><div><b>${s.mit_preis}</b><span>mit Preis</span></div><div><b>${s.zugeordnet}</b><span>zugeordnet</span></div></div>
         ${s.sammler ? `<div class="unter">${s.lauf ? `Letzter Sammler-Lauf ${esc(zeit(s.lauf.gestartet_at))}: ${statusPill(s.lauf.status)} ${s.lauf.geprueft} Produkte` : 'Noch nie gesammelt'}</div>
           <p class="unter" style="margin:8px 0 6px">${esc(s.name)} sperrt Abrufe vom Server. Das ganze Sortiment liest das Lesezeichen in deinem Browser: ${esc(new URL(s.basis_url).host)} öffnen, Lesezeichen anklicken, «Sammeln starten».</p>
-          <div class="zeile-flex"><a class="btn lesezeichen" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><span class="unter">← in die Lesezeichenleiste ziehen</span></div>`
+          <div class="zeile-flex"><a class="btn lesezeichen" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><span class="unter">← in die Lesezeichenleiste ziehen</span></div>
+          <div class="unter" style="margin-top:6px"><a href="#/sammler">📄 Datei vom Lesezeichen importieren</a></div>`
         : s.automatisch ? (s.sync_modus === 'server' ? lauf(s.lauf) : `<div class="unter">${esc(s.sync_hinweis)}</div>`) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
         ${s.sync ? `<div class="unter">${statusPill(s.sync.status === 'fertig' ? 'ok' : s.sync.status)} ${esc(SYNC_TEXT[s.sync.status] || s.sync.status)}${s.sync.beendet_at ? ' ' + esc(alter(s.sync.beendet_at)) : ''}</div>` : ''}
       </section>`).join('')}
