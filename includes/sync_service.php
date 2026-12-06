@@ -194,7 +194,7 @@ function sync_url_normal(string $url): string
     $teile = explode('?', $url, 2);
     if (count($teile) === 2) {
         parse_str($teile[1], $q);
-        $q = array_filter($q, static fn ($v, $k) => is_string($v) && preg_match('/^(page|p|seite|currentpage|pagenumber)$/i', (string) $k), ARRAY_FILTER_USE_BOTH);
+        $q = array_filter($q, static fn ($v, $k) => is_string($v) && preg_match('/^(page|p|seite|currentpage|pagenumber|from)$/i', (string) $k), ARRAY_FILTER_USE_BOTH);
         ksort($q);
         $url = $teile[0] . ($q ? '?' . http_build_query($q) : '');
     }
@@ -375,6 +375,7 @@ function liste_name_aus_url(string $url): string
     $name = $teile ? ucfirst(str_replace('-', ' ', urldecode(end($teile)))) : $url;
     if (preg_match('/[?&]page=(\d+)/', $url, $m)) { $name .= ' (Seite ' . $m[1] . ')'; }
     elseif (preg_match('/[?&]currentPage=(\d+)/', $url, $m)) { $name .= ' (Seite ' . ((int) $m[1] + 1) . ')'; } // zaehlt ab 0
+    elseif (preg_match('/[?&]from=(\d+)/', $url, $m) && $m[1] !== '0') { $name .= ' (ab Produkt ' . ((int) $m[1] + 1) . ')'; } // Migros-Schnittstelle
     return mb_substr(trim($name), 0, 200);
 }
 

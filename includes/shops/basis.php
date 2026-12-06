@@ -203,18 +203,21 @@ abstract class ShopModul
         throw new RuntimeException($this->name() . ' bietet kein Login an');
     }
 
-    /** Seite per GET holen; Sperren und Fehler als Exception */
-    protected function seite_holen(string $url): string
+    /**
+     * Seite per GET holen (mit $post: POST mit diesem Inhalt, z.B. JSON fuer eine Schnittstelle).
+     * Sperren und Fehler als Exception; ShopGesperrt traegt den HTTP-Status als Code.
+     */
+    protected function seite_holen(string $url, ?string $post = null): string
     {
         if (!shop_robots_erlaubt($url)) {
             throw new ShopGesperrt('robots.txt des Ladens erlaubt diesen Abruf nicht');
         }
-        $r = shop_http_get($url, $this->http_header);
+        $r = shop_http_anfrage($url, $this->http_header, $post);
         $body = $r['body'];
         $bot = stripos($body, 'captcha-delivery.com') !== false || stripos($body, 'datadome') !== false
             || stripos($body, '<TITLE>Access Denied</TITLE>') !== false || stripos($body, 'cf-challenge') !== false;
         if (in_array($r['status'], [401, 403, 429], true) || $bot) {
-            throw new ShopGesperrt($this->name() . ' sperrt automatische Abrufe (HTTP ' . $r['status'] . ($bot ? ', Bot-Schutz' : '') . ')');
+            throw new ShopGesperrt($this->name() . ' sperrt automatische Abrufe (HTTP ' . $r['status'] . ($bot ? ', Bot-Schutz' : '') . ')', $r['status']);
         }
         if (in_array($r['status'], [404, 410], true)) { throw new ShopNichtGefunden('Seite nicht gefunden (HTTP ' . $r['status'] . ')'); }
         if ($r['status'] < 200 || $r['status'] >= 300) { throw new RuntimeException('HTTP ' . $r['status']); }
@@ -376,12 +379,31 @@ function shop_header_mischen(array $standard, array $eigene): array
     return array_merge(array_values(array_filter($standard, static fn ($h) => !in_array($name($h), $belegt, true))), $eigene);
 }
 
-/** GET mit ehrlichem User-Agent. -> ['status', 'body'] */
+/** GET mit ehrlichem User-Agent. -> ['status', 'body', 'header'] */
 function shop_http_get(string $url, array $header = []): array
 {
+    return shop_http_anfrage($url, $header);
+}
+
+/**
+ * GET (oder POST, wenn $post gesetzt ist) mit ehrlichem User-Agent.
+ * -> ['status', 'body', 'header' => [name klein => wert]]
+ */
+function shop_http_anfrage(string $url, array $header = [], ?string $post = null): array
+{
     if (!preg_match('#^https://#i', $url)) { throw new RuntimeException('Nur https-Adressen'); }
+    $antwortHeader = [];
     $ch = curl_init($url);
+    if ($post !== null) {
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
+    }
     curl_setopt_array($ch, [
+        CURLOPT_HEADERFUNCTION => static function ($ch, string $zeile) use (&$antwortHeader): int {
+            $teile = explode(':', $zeile, 2);
+            if (count($teile) === 2) { $antwortHeader[strtolower(trim($teile[0]))] = trim($teile[1]); }
+            return strlen($zeile);
+        },
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_FOLLOWLOCATION => true,
         CURLOPT_MAXREDIRS => 3,
@@ -398,7 +420,7 @@ function shop_http_get(string $url, array $header = []): array
     $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     curl_close($ch);
     if ($body === false) { throw new RuntimeException('Verbindung fehlgeschlagen: ' . $err); }
-    return ['status' => $status, 'body' => (string) $body];
+    return ['status' => $status, 'body' => (string) $body, 'header' => $antwortHeader];
 }
 
 /** Einfache robots.txt-Pruefung (User-agent: * und riko-menu; Disallow-Praefixe, Allow geht vor). Cache pro Lauf. */

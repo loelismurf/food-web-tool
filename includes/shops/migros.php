@@ -1,13 +1,32 @@
 <?php
 /**
- * Migros (migros.ch). Produkt-URL: /de/product/<Artikelnummer>, z.B. https://www.migros.ch/de/product/103322300000
- * Listen: Kategorieseiten (/de/category/...) und Angebote.
+ * Migros (migros.ch). Produkt-URL: /de/product/<migrosId>, z.B. https://www.migros.ch/de/product/103322300000
+ * Listen: Kategorieseiten (/de/category/<slug>[/<slug> ...]) und Angebote.
  *
- * Stand Dez 2026: Die Seite wird erst im Browser aufgebaut (Angular); das HTML fuer einfache Abrufe
- * enthaelt keine Preise. Das JSON-LD («Product» mit Preis, GTIN) entsteht im Browser und wird vom
- * Browser-Import gelesen. Die Packungsgroesse steht neben dem Preis («3 Liter»).
- * Full Sync (Browser): Der Server liest nur die Sitemap (Kategorien, keine Produkte). Die Kategorien
- * werden im eigenen Browser geoeffnet und mit dem Lesezeichen eingelesen.
+ * Die Webseite wird erst im Browser aufgebaut (Angular); das HTML enthaelt keine Preise. Die Daten holt die
+ * Seite von der Schnittstelle der Webseite (Stand Dez 2026, nicht offiziell dokumentiert):
+ *  - Gast-Token: GET /authentication/public/v1/api/guest?authorizationNotRequired=true -> Header «leshopch».
+ *    Jede Besucherin bekommt so einen anonymen Token, ohne Schluessel aus dem JavaScript. Entscheid des Users
+ *    (Dez 2026): erlaubt, solange er mit dem ehrlichen User-Agent von Riko kommt. Laeuft er ab (401), wird er
+ *    einmal neu geholt; ein zweites 401 gilt als Sperre.
+ *  - Kategorie aus dem Adress-Teil: GET /product-display/public/v1/categories-breadcrumb?slug=<pfad>
+ *    (ganzer Pfad, z.B. pasta-wurzmittel-konserven/gewurze-saucen) -> id.
+ *  - Produkte einer Kategorie samt Unterkategorien: POST /product-display/public/web/v1/products/category/<id>/search
+ *    {from, limit <= 1000} -> productIds (uid), numberOfProducts.
+ *  - Produktkarten: POST /product-display/public/v4/product-cards {offerFilter, productFilter: {uids|migrosIds}},
+ *    hoechstens 500 pro Abruf. offerFilter.region = Genossenschaft (MIGROS_GENOSSENSCHAFT, Standard gmzh wie die
+ *    Webseite): Mit «national» fehlt bei regionalen Produkten (Gemuese, Brot ...) der Preis, die Genossenschaft
+ *    liefert dieselben nationalen Preise plus die regionalen. Felder: migrosId, title («Marke · Name»), brand, gtins, breadcrumb,
+ *    offer.quantity («3l», «6 x 1.5l»), offer.price.effectiveValue (regulaerer Preis; Aktionen stehen separat in
+ *    offer.promotionPrice und werden nicht genommen), offer.price.unitPrice (Grundpreis).
+ * robots.txt sperrt diese Pfade nicht und hat keinen Crawl-delay. Riko haelt trotzdem 1 s zwischen zwei Abrufen
+ * ein (plus die Pause des Syncs zwischen den Seiten). Bei 403/429 oder Bot-Schutz: «gesperrt», kein Umgehen;
+ * dann bleibt das Lesezeichen (Browser-Import).
+ *
+ * Full Sync «server»: Sitemap -> nur Hauptkategorien (Lebensmittel und Haushalt), pro Kategorie 1000 Produkte
+ * pro Seite (Folgeseite «?from=1000»). Eine Seite = 1 Suche + 2 Kartenabrufe. Die Seiten kommen danach als
+ * Listen in die taegliche Aktualisierung. Gespeicherte Kategorieseiten der Webseite («?page=N», 100 pro Seite)
+ * liest liste_abrufen() ebenfalls ueber die Schnittstelle.
  */
 
 declare(strict_types=1);
@@ -18,6 +37,179 @@ final class ShopMigros extends ShopModul
     public function name(): string { return 'Migros'; }
     public function farbe(): string { return '#ff6600'; }
     public function basis_url(): string { return 'https://www.migros.ch'; }
+
+    private const API = 'https://www.migros.ch';
+    private const SEITE = 1000;      // Produkt-IDs pro Suche (mehr lehnt Migros ab)
+    private const SEITE_WEB = 100;   // Produkte pro Seite auf der Webseite («?page=N»)
+    private const KARTEN = 500;      // Produktkarten pro Abruf (mehr lehnt Migros ab)
+    private const API_PAUSE = 1.0;   // Sekunden zwischen zwei eigenen Abrufen
+    private const MAX_PRIO_SYNC = 3; // Full Sync: Lebensmittel (0) und Haushalt (3)
+    /** Genossenschaften; regionale Produkte haben nur mit einer davon einen Preis («national» liefert ~10 % ohne Preis) */
+    private const GENOSSENSCHAFTEN = ['gmzh', 'gmaa', 'gmos', 'gmlu', 'gmbs', 'gmge', 'gmnf', 'gmvd', 'gmvs', 'gmti'];
+
+    private ?string $token = null;
+    private float $letzterAbruf = 0.0;
+    /** Kategorie-Pfad -> id */
+    private array $kategorien = [];
+
+    // ------------------------------------------------------------------ Schnittstelle
+    /** MIGROS_GENOSSENSCHAFT aus der .env, Standard Zuerich (wie die deutsche Webseite ohne gewaehlte Filiale) */
+    private function region(): string
+    {
+        $g = strtolower(trim((string) env('MIGROS_GENOSSENSCHAFT', 'gmzh')));
+        return in_array($g, self::GENOSSENSCHAFTEN, true) ? $g : 'gmzh';
+    }
+
+    private function drosseln(): void
+    {
+        $warte = self::API_PAUSE - (microtime(true) - $this->letzterAbruf);
+        if ($this->letzterAbruf > 0 && $warte > 0) { usleep((int) ($warte * 1e6)); }
+        $this->letzterAbruf = microtime(true);
+    }
+
+    /** Anonymer Gast-Token der Webseite (Header «leshopch») */
+    private function gast_token(): string
+    {
+        if ($this->token !== null) { return $this->token; }
+        $url = self::API . '/authentication/public/v1/api/guest?authorizationNotRequired=true';
+        if (!shop_robots_erlaubt($url)) { throw new ShopGesperrt('robots.txt des Ladens erlaubt diesen Abruf nicht'); }
+        $this->drosseln();
+        $r = shop_http_anfrage($url, ['Accept: application/json']);
+        $bot = stripos($r['body'], 'cf-challenge') !== false || stripos($r['body'], 'captcha') !== false;
+        if (in_array($r['status'], [401, 403, 429], true) || $bot) {
+            throw new ShopGesperrt('Migros gibt keinen Gast-Zugang (HTTP ' . $r['status'] . ($bot ? ', Bot-Schutz' : '') . ')', $r['status']);
+        }
+        $t = (string) ($r['header']['leshopch'] ?? '');
+        if ($r['status'] !== 200 || !preg_match('/^[A-Za-z0-9._-]{20,4000}$/', $t)) {
+            throw new RuntimeException('Migros-Schnittstelle: kein Gast-Token erhalten (HTTP ' . $r['status'] . ')');
+        }
+        return $this->token = $t;
+    }
+
+    /** JSON der Schnittstelle (GET, mit $json POST). Sperren -> ShopGesperrt, 404 -> ShopNichtGefunden */
+    private function api(string $pfad, ?array $json = null): array
+    {
+        for ($erneuert = false; ; $erneuert = true) {
+            $alt = $this->http_header;
+            $this->http_header = array_merge($alt, ['Accept: application/json', 'leshopch: ' . $this->gast_token(), 'migros-language: de'],
+                $json !== null ? ['Content-Type: application/json'] : []);
+            try {
+                $this->drosseln();
+                $body = $this->seite_holen(self::API . $pfad, $json !== null ? json_encode($json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null);
+            } catch (ShopGesperrt $e) {
+                // Gast-Token abgelaufen: einmal neu holen (wie die Webseite), danach gilt die Sperre
+                if ($e->getCode() === 401 && !$erneuert) { $this->token = null; continue; }
+                throw $e;
+            } finally {
+                $this->http_header = $alt;
+            }
+            $j = json_decode($body, true);
+            if (!is_array($j)) { throw new RuntimeException('Migros-Schnittstelle: keine gültige Antwort'); }
+            return $j;
+        }
+    }
+
+    /** Kategorie-Pfad aus einer Kategorieseite (/de/category/a/b) oder null */
+    private function kategorie_pfad(string $url): ?string
+    {
+        if (!$this->erkennt($url)) { return null; }
+        $pfad = (string) parse_url($url, PHP_URL_PATH);
+        return preg_match('#^/de/category/([a-z0-9-]+(?:/[a-z0-9-]+)*)/?$#', $pfad, $m) ? $m[1] : null;
+    }
+
+    private function kategorie_id(string $pfad): int
+    {
+        if (!isset($this->kategorien[$pfad])) {
+            $j = $this->api('/product-display/public/v1/categories-breadcrumb?' . http_build_query(['slug' => $pfad]));
+            $id = (int) ($j['id'] ?? 0);
+            if ($id <= 0) { throw new ShopNichtGefunden('Migros-Kategorie «' . $pfad . '» nicht gefunden'); }
+            $this->kategorien[$pfad] = $id;
+        }
+        return $this->kategorien[$pfad];
+    }
+
+    /** Produktkarten zu uids oder migrosIds -> Produkte (500 pro Abruf) */
+    private function karten(array $ids, string $feld = 'uids'): array
+    {
+        $produkte = [];
+        foreach (array_chunk(array_values($ids), self::KARTEN) as $teil) {
+            $j = $this->api('/product-display/public/v4/product-cards', [
+                'offerFilter' => ['region' => $this->region(), 'storeType' => 'OFFLINE'],
+                'productFilter' => [$feld => $teil],
+            ]);
+            foreach ($j as $k) {
+                $p = is_array($k) ? $this->karte_produkt($k) : null;
+                if ($p) { $produkte[$p['nummer']] = $p; }
+            }
+        }
+        return array_values($produkte);
+    }
+
+    /** Produktkarte -> Produkt-Array der App */
+    private function karte_produkt(array $k): ?array
+    {
+        $nr = (string) ($k['migrosId'] ?? '');
+        if (!preg_match('/^\d{6,20}$/', $nr)) { return null; }
+        $titel = is_string($k['title'] ?? null) ? str_replace('·', ' ', $k['title']) : (string) ($k['name'] ?? ''); // «M-Classic · HOLL-Rapsöl»
+        $name = shop_text($titel, 250);
+        if ($name === '') { return null; }
+        $o = is_array($k['offer'] ?? null) ? $k['offer'] : [];
+        $pr = is_array($o['price'] ?? null) ? $o['price'] : [];
+        $wert = $pr['effectiveValue'] ?? $pr['advertisedValue'] ?? null; // regulaerer Preis (Aktion: promotionPrice)
+        $preis = ($o['displayPrice'] ?? true) !== false && is_numeric($wert) && (float) $wert > 0 ? round((float) $wert, 2) : null;
+        $menge = is_string($o['quantity'] ?? null) ? $o['quantity'] : '';
+        $pack = ($menge !== '' ? shop_packung_parsen($menge) : null) ?? shop_packung_parsen($name);
+        if (!$pack && $preis !== null && isset($pr['unitPrice']['value'], $pr['unitPrice']['unit']) && is_numeric($pr['unitPrice']['value'])) {
+            $pack = shop_packung_aus_grundpreis($preis, $pr['unitPrice']['value'] . '/' . $pr['unitPrice']['unit']);
+        }
+        $kat = [];
+        foreach ((array) ($k['breadcrumb'] ?? []) as $b) {
+            if (is_array($b) && is_string($b['name'] ?? null) && trim($b['name']) !== '') { $kat[] = trim($b['name']); }
+        }
+        $gtin = (string) (((array) ($k['gtins'] ?? []))[0] ?? '');
+        $url = is_string($k['productUrls'] ?? null) && $this->nummer_aus_url($k['productUrls']) === $nr ? $k['productUrls'] : $this->produkt_url($nr);
+        $p = $this->produkt($nr, $name, is_string($k['brand'] ?? null) && $k['brand'] !== '' ? $k['brand'] : null, $url, $preis, $pack[0] ?? null, $pack[1] ?? null);
+        $p['gtin'] = preg_match('/^\d{8,14}$/', $gtin) ? $gtin : null;
+        $p['kategorie'] = $kat ? mb_substr(implode(' / ', $kat), 0, 250) : null;
+        return $p;
+    }
+
+    /**
+     * Kategorieseite ueber die Schnittstelle -> [Produkte, Folgeseite|null].
+     * «?from=N»: 1000 Produkte ab N (Sync). «?page=N»: wie die Webseite, 100 pro Seite (gespeicherte Listen).
+     */
+    private function api_liste(string $url, string $pfad): array
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+        $webSeite = isset($q['page']) && is_string($q['page']) && (int) $q['page'] > 0;
+        $from = $webSeite ? ((int) $q['page'] - 1) * self::SEITE_WEB : max(0, (int) ($q['from'] ?? 0));
+        $limit = $webSeite ? self::SEITE_WEB : self::SEITE;
+        $s = $this->api('/product-display/public/web/v1/products/category/' . $this->kategorie_id($pfad) . '/search', [
+            'regionId' => $this->region(), 'language' => 'de', 'sortFields' => [], 'sortOrder' => 'asc',
+            'from' => $from, 'limit' => $limit, 'filters' => new stdClass(), 'enabledSponsoredProducts' => false,
+        ]);
+        $ids = array_values(array_filter((array) ($s['productIds'] ?? []), static fn ($x) => is_int($x) || (is_string($x) && ctype_digit($x))));
+        $produkte = $ids ? $this->karten($ids) : [];
+        $total = (int) ($s['numberOfProducts'] ?? 0);
+        $weiter = !$webSeite && $ids && $from + $limit < $total ? 'https://www.migros.ch/de/category/' . $pfad . '?from=' . ($from + $limit) : null;
+        return [$produkte, $weiter];
+    }
+
+    // ------------------------------------------------------------------ Crawler
+    public function produkt_abrufen(string $nummer, ?string $url = null): array
+    {
+        if (!preg_match('/^\d{6,20}$/', $nummer)) { throw new RuntimeException('Keine Produktdaten: ungültige Migros-Nummer'); }
+        $p = $this->karten([$nummer], 'migrosIds')[0] ?? null;
+        if (!$p) { throw new ShopNichtGefunden('Produkt nicht mehr im Migros-Sortiment'); }
+        if ($p['preis'] === null) { throw new RuntimeException('Keine Produktdaten: Migros zeigt für dieses Produkt keinen Preis'); }
+        return $p;
+    }
+
+    public function liste_abrufen(string $url): array
+    {
+        $pfad = $this->kategorie_pfad($url);
+        return $pfad !== null ? $this->api_liste($url, $pfad)[0] : parent::liste_abrufen($url);
+    }
 
     public function nummer_aus_url(string $url): ?string
     {
@@ -35,11 +227,32 @@ final class ShopMigros extends ShopModul
         return 'https://www.migros.ch/de/product/' . rawurlencode($nummer);
     }
 
-    public function sync_modus(): string { return 'browser'; }
+    // ------------------------------------------------------------------ Full Sync
+    public function sync_modus(): string { return 'server'; }
 
     public function sync_start(): array
     {
         return [['https://www.migros.ch/sitemap.xml', 'sitemap']];
+    }
+
+    public function sync_url(string $url, string $art): array
+    {
+        $pfad = $art === 'liste' ? $this->kategorie_pfad($url) : null;
+        if ($pfad === null) { return parent::sync_url($url, $art); }
+        [$produkte, $weiter] = $this->api_liste($url, $pfad);
+        return ['produkte' => $produkte, 'katalog' => [], 'urls' => $weiter ? [[$weiter, 'liste']] : []];
+    }
+
+    /** Aus der Sitemap nur die Hauptkategorien (Lebensmittel, Haushalt); die Suche liefert die Unterkategorien mit */
+    public function sitemap_lesen(string $xml): array
+    {
+        $erg = parent::sitemap_lesen($xml);
+        $erg['katalog'] = [];
+        $erg['urls'] = array_values(array_filter($erg['urls'], function (array $u): bool {
+            $pfad = $this->kategorie_pfad($u[0]);
+            return $u[1] === 'liste' && $pfad !== null && !str_contains($pfad, '/') && $this->sync_prioritaet($u[0]) <= self::MAX_PRIO_SYNC;
+        }));
+        return $erg;
     }
 
     /** Nur deutsche Kategorieseiten (nicht die leere Wurzel /de/category/) */
@@ -61,10 +274,10 @@ final class ShopMigros extends ShopModul
 
     public function sync_hinweis(): string
     {
-        return 'Migros baut die Seiten erst im Browser auf. Der Server liest nur die Kategorien aus der Sitemap. Die Produkte mit Preis kommen über das Lesezeichen: eine Migros-Seite öffnen, Lesezeichen klicken, «Automatisch weiter». Es baut die Kategorien dann nacheinander in einem kleinen Fenster auf.';
+        return 'Der Server liest Lebensmittel und Haushalt über die Schnittstelle der Migros-Webseite (anonymer Gast-Zugang, rund 19\'000 Produkte, 1000 pro Seite, 1 s zwischen den Abrufen, also etwa 2 Minuten). Danach aktualisiert der tägliche Lauf die Preise. Genommen wird der reguläre Preis, nicht der Aktionspreis. Sperrt Migros die Schnittstelle, bleibt das Lesezeichen.';
     }
 
-    /** Migros-Kacheln: «4 Franken 95, | M-Classic | Schweizer Rapsöl | 1 l | 4.95» – Marke separat */
+    /** Migros-Kacheln (Lesezeichen): «4 Franken 95, | M-Classic | Schweizer Rapsöl | 1 l | 4.95» – Marke separat */
     protected function produkt_aus_kachel(string $href, string $text, string $label = ''): ?array
     {
         $p = parent::produkt_aus_kachel($href, preg_replace(['/(\d+|ein)\s*Franken\s*\d*,?/iu', '/\d+\s*Rappen\s*pro\s*[^|]*/u'], ' ', $text), $label);
