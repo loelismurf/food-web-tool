@@ -4,7 +4,7 @@
  *
  * GET  ?aktion=liste
  * GET  ?aktion=laden&id=
- * POST ?aktion=erstellen          {name, beschreibung, start_datum, end_datum, personen, standard_kategorien}
+ * POST ?aktion=erstellen          {org_id?, name, beschreibung, start_datum, end_datum, personen, standard_kategorien}
  * POST ?aktion=speichern&id=      {name, ..., mitverschieben?, erzwingen?}      (verwalten)
  * POST ?aktion=loeschen&id=                                                     (verwalten)
  * POST ?aktion=kopieren&id=       {name, start_datum}
@@ -77,8 +77,7 @@ switch ($aktion) {
         json_antwort(['tag' => tag_speichern(plan_pruefen($id, $u, 'planen'), $u, $e)]);
 
     case 'benutzer_suche':
-        plan_pruefen($id, $u, 'verwalten');
-        json_antwort(['benutzer' => benutzer_suchen((string) ($_GET['q'] ?? ''))]);
+        json_antwort(['benutzer' => benutzer_suchen((string) ($_GET['q'] ?? ''), plan_pruefen($id, $u, 'verwalten'))]);
 
     case 'mitglied':
         nur_post();

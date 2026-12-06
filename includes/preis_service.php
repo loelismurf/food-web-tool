@@ -63,7 +63,9 @@ function shops_uebersicht(): array
             'zugeordnet' => (int) ($zahlen[$code]['zugeordnet'] ?? 0),
             'letzter_preis' => $zahlen[$code]['letzter_preis'] ?? null,
             'lauf' => $lauf ? lauf_zeile($lauf) : null,
-            'listen' => array_map('liste_zeile', db_alle('SELECT * FROM shop_listen WHERE shop = ? ORDER BY name, id', [$code])),
+            'listen_anzahl' => (int) db_wert('SELECT COUNT(*) FROM shop_listen WHERE shop = ? AND aktiv = 1', [$code]),
+            'aktiv' => shop_einstellung($code)['aktiv'],
+            'sync' => sync_zeile(sync_neuester($code)),
         ];
     }
     return $erg;
@@ -77,7 +79,7 @@ function lauf_zeile(array $l): array
 
 function liste_zeile(array $l): array
 {
-    return ['id' => (int) $l['id'], 'shop' => $l['shop'], 'url' => $l['url'], 'name' => $l['name'], 'aktiv' => (bool) $l['aktiv'],
+    return ['id' => (int) $l['id'], 'shop' => $l['shop'], 'url' => $l['url'], 'name' => $l['name'], 'quelle' => $l['quelle'] ?? 'manuell', 'aktiv' => (bool) $l['aktiv'],
         'status' => $l['status'], 'meldung' => $l['meldung'], 'produkte' => (int) $l['produkte'], 'geprueft_at' => $l['geprueft_at']];
 }
 
@@ -250,9 +252,11 @@ function produkt_neu_abrufen(int $id): array
     $p = db_eins('SELECT * FROM shop_produkte WHERE id = ?', [$id]);
     if (!$p) { throw new AppFehler('Produkt nicht gefunden', 404); }
     $m = shop_modul($p['shop']);
-    if (!$m->kann_abrufen()) {
-        $meldung = $m->hat_sammler() ? $m->name() . ' sperrt automatische Abrufe – Preise kommen über das Lesezeichen «' . $m->name() . '-Sortiment → Riko»' : 'Preis wird von Hand gepflegt';
-        return ['produkt' => produkt_zeile($p), 'abruf' => 'manuell', 'meldung' => $meldung];
+    if (!$m->kann_abrufen()) { return ['produkt' => produkt_zeile($p), 'abruf' => 'manuell', 'meldung' => 'Preis wird von Hand gepflegt']; }
+    try {
+        shop_modul_bereit($m);
+    } catch (Throwable $e) {
+        return ['produkt' => produkt_zeile($p), 'abruf' => 'fehler', 'meldung' => 'Anmeldung beim Laden fehlgeschlagen: ' . $e->getMessage()];
     }
     [$status, $meldung] = produkt_abruf_ausfuehren($m, $p);
     return ['produkt' => produkt_laden($id), 'abruf' => $status, 'meldung' => $meldung];
@@ -288,7 +292,7 @@ function liste_speichern(array $d): array
     if ($id) {
         db_exec('UPDATE shop_listen SET url = ?, name = ?, aktiv = ?, shop = ? WHERE id = ?', [$url, $name, empty($d['aktiv']) ? 0 : 1, $m->code(), $id]);
     } else {
-        db_exec('INSERT INTO shop_listen (shop, url, name, aktiv, created_at) VALUES (?,?,?,1,?)', [$m->code(), $url, $name, jetzt()]);
+        db_exec('INSERT INTO shop_listen (shop, url, name, quelle, aktiv, created_at) VALUES (?,?,?,?,1,?)', [$m->code(), $url, $name, 'manuell', jetzt()]);
         $id = db_id();
     }
     return liste_zeile(db_eins('SELECT * FROM shop_listen WHERE id = ?', [$id]));
@@ -302,90 +306,115 @@ function liste_loeschen(int $id): void
 // ------------------------------------------------------------------ Taegliche Aktualisierung
 /**
  * Fuer jeden Laden: aktive Listen lesen, danach zugeordnete Produkte, deren Preis aelter als 20 h ist.
- * Sperrt ein Laden, wird er fuer diesen Lauf nicht weiter abgefragt.
+ * Sperrt ein Laden, wird er fuer diesen Lauf nicht weiter abgefragt. Laeden, die im Admin-Bereich
+ * ausgeschaltet sind, werden nur mit $o['shops'] (manuell) abgefragt.
  * $o: art (cron|manuell), max_sekunden, max_pro_shop, pause, shops (Codes), protokoll (callable)
  */
 function preise_aktualisieren(array $o = []): array
 {
     $start = microtime(true);
     $maxSek = (int) ($o['max_sekunden'] ?? 50);
-    $maxPro = (int) ($o['max_pro_shop'] ?? env('PREISE_MAX_PRO_LAUF', '150'));
-    $pause = (float) ($o['pause'] ?? env('PREISE_PAUSE', '2'));
     $log = $o['protokoll'] ?? static function (string $s): void {};
     $zeitUm = static fn () => microtime(true) - $start > $maxSek;
-    $faellig = gmdate('Y-m-d H:i:s', time() - 20 * 3600);
     $ergebnis = [];
 
     foreach (shop_module() as $code => $m) {
         if (!$m->kann_abrufen() || (isset($o['shops']) && !in_array($code, $o['shops'], true))) { continue; }
-        db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, status) VALUES (?,?,?,?)', [$code, $o['art'] ?? 'cron', jetzt(), 'laeuft']);
-        $laufId = db_id();
-        $z = ['geprueft' => 0, 'aktualisiert' => 0, 'fehler' => 0];
-        $status = 'ok';
-        $meldung = null;
-        $erster = true;
-        $warten = static function () use (&$erster, $pause): void { if (!$erster && $pause > 0) { usleep((int) ($pause * 1e6)); } $erster = false; };
-
-        try {
-            // 1. Listen
-            foreach (db_alle('SELECT * FROM shop_listen WHERE shop = ? AND aktiv = 1 AND (geprueft_at IS NULL OR geprueft_at < ?) ORDER BY geprueft_at', [$code, $faellig]) as $l) {
-                if ($zeitUm()) { $status = 'teilweise'; break; }
-                $warten();
-                $z['geprueft']++;
-                try {
-                    $produkte = $m->liste_abrufen($l['url']);
-                    foreach ($produkte as $p) { produkt_ablegen($code, $p, 'crawler'); }
-                    $z['aktualisiert'] += count($produkte);
-                    db_exec('UPDATE shop_listen SET status = ?, meldung = ?, produkte = ?, geprueft_at = ? WHERE id = ?',
-                        [$produkte ? 'ok' : 'keine_daten', $produkte ? null : 'Keine Produkte auf der Seite gefunden', count($produkte), jetzt(), $l['id']]);
-                    $log("$code Liste {$l['id']}: " . count($produkte) . ' Produkte');
-                } catch (ShopGesperrt $e) {
-                    db_exec('UPDATE shop_listen SET status = ?, meldung = ?, geprueft_at = ? WHERE id = ?', ['gesperrt', $e->getMessage(), jetzt(), $l['id']]);
-                    throw $e;
-                } catch (Throwable $e) {
-                    $z['fehler']++;
-                    db_exec('UPDATE shop_listen SET status = ?, meldung = ?, geprueft_at = ? WHERE id = ?', ['fehler', mb_substr($e->getMessage(), 0, 500), jetzt(), $l['id']]);
-                }
-            }
-            // 2. Zugeordnete Produkte mit faelligem Preis
-            $faelligeProdukte = db_alle("SELECT p.* FROM shop_produkte p WHERE p.shop = ?
-                    AND EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.produkt_id = p.id AND ap.art <> 'abgelehnt')
-                    AND (p.preis_at IS NULL OR p.preis_at < ?) AND (p.geprueft_at IS NULL OR p.geprueft_at < ?) AND p.status <> 'nicht_gefunden'
-                    ORDER BY p.geprueft_at IS NOT NULL, p.geprueft_at LIMIT " . max(1, $maxPro), [$code, $faellig, $faellig]);
-            foreach ($faelligeProdukte as $p) {
-                if ($zeitUm()) { $status = 'teilweise'; break; }
-                $warten();
-                $z['geprueft']++;
-                [$s, $msg] = produkt_abruf_ausfuehren($m, $p);
-                if ($s === 'ok') { $z['aktualisiert']++; }
-                elseif ($s === 'gesperrt') { throw new ShopGesperrt((string) $msg); }
-                else { $z['fehler']++; $meldung = $msg; }
-                $log("$code {$p['nummer']}: $s");
-            }
-            if ($z['geprueft'] === 0) { $meldung = 'Nichts fällig'; }
-            elseif ($z['fehler'] && !$z['aktualisiert']) { $status = 'fehler'; }
-        } catch (ShopGesperrt $e) {
-            $status = 'gesperrt';
-            $meldung = $e->getMessage() . '. Preise bitte mit dem Lesezeichen (Browser-Import) oder von Hand aktualisieren.';
-            // Alle faelligen, zugeordneten Produkte dieses Ladens kennzeichnen
-            db_exec("UPDATE shop_produkte p SET status = 'gesperrt', meldung = ?, geprueft_at = ? WHERE p.shop = ? AND (p.preis_at IS NULL OR p.preis_at < ?)
-                     AND EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.produkt_id = p.id AND ap.art <> 'abgelehnt')", [mb_substr($e->getMessage(), 0, 500), jetzt(), $code, $faellig]);
-            $log("$code gesperrt: " . $e->getMessage());
-        } catch (Throwable $e) {
-            $status = 'fehler';
-            $meldung = mb_substr($e->getMessage(), 0, 1000);
-        }
-        db_exec('UPDATE shop_laeufe SET beendet_at = ?, geprueft = ?, aktualisiert = ?, fehler = ?, status = ?, meldung = ? WHERE id = ?',
-            [jetzt(), $z['geprueft'], $z['aktualisiert'], $z['fehler'], $status, $meldung !== null ? mb_substr($meldung, 0, 1000) : null, $laufId]);
-        $ergebnis[$code] = $z + ['status' => $status, 'meldung' => $meldung];
+        if (!isset($o['shops']) && !shop_einstellung($code)['aktiv']) { continue; }
+        $r = shop_gesperrt_ausfuehren($code, static fn () => preise_aktualisieren_laden($m, $o, $start, $maxSek, $log));
+        $ergebnis[$code] = $r ?? ['geprueft' => 0, 'aktualisiert' => 0, 'fehler' => 0, 'status' => 'besetzt', 'meldung' => 'Ein Sync fragt diesen Laden gerade ab'];
+        if ($zeitUm()) { break; }
     }
     $ergebnis['_zuordnung'] = ['neu' => auto_zuordnen()];
     db_exec('DELETE FROM shop_laeufe WHERE gestartet_at < ?', [gmdate('Y-m-d H:i:s', time() - 90 * 86400)]);
     return $ergebnis;
 }
 
+function preise_aktualisieren_laden(ShopModul $m, array $o, float $start, int $maxSek, callable $log): array
+{
+    $code = $m->code();
+    $einst = shop_einstellung($code);
+    $maxPro = (int) ($o['max_pro_shop'] ?? $einst['max_pro_lauf']);
+    $pause = (float) ($o['pause'] ?? $einst['pause']);
+    $zeitUm = static fn () => microtime(true) - $start > $maxSek;
+    $faellig = gmdate('Y-m-d H:i:s', time() - 20 * 3600);
+    db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, status) VALUES (?,?,?,?)', [$code, $o['art'] ?? 'cron', jetzt(), 'laeuft']);
+    $laufId = db_id();
+    $z = ['geprueft' => 0, 'aktualisiert' => 0, 'fehler' => 0];
+    $status = 'ok';
+    $meldung = null;
+    $erster = true;
+    $warten = static function () use (&$erster, $pause): void { if (!$erster && $pause > 0) { usleep((int) ($pause * 1e6)); } $erster = false; };
+
+    try {
+        shop_modul_bereit($m);
+        // 1. Listen
+        foreach (db_alle('SELECT * FROM shop_listen WHERE shop = ? AND aktiv = 1 AND (geprueft_at IS NULL OR geprueft_at < ?) ORDER BY geprueft_at', [$code, $faellig]) as $l) {
+            if ($zeitUm()) { $status = 'teilweise'; break; }
+            $warten();
+            $z['geprueft']++;
+            try {
+                $produkte = $m->liste_abrufen($l['url']);
+                foreach ($produkte as $p) { produkt_ablegen($code, $p, 'crawler'); }
+                $z['aktualisiert'] += count($produkte);
+                db_exec('UPDATE shop_listen SET status = ?, meldung = ?, produkte = ?, geprueft_at = ? WHERE id = ?',
+                    [$produkte ? 'ok' : 'keine_daten', $produkte ? null : 'Keine Produkte auf der Seite gefunden', count($produkte), jetzt(), $l['id']]);
+                $log("$code Liste {$l['id']}: " . count($produkte) . ' Produkte');
+            } catch (ShopGesperrt $e) {
+                db_exec('UPDATE shop_listen SET status = ?, meldung = ?, geprueft_at = ? WHERE id = ?', ['gesperrt', $e->getMessage(), jetzt(), $l['id']]);
+                throw $e;
+            } catch (Throwable $e) {
+                $z['fehler']++;
+                // Vom Sync gefundene Kategorie gibt es nicht mehr: nicht weiter taeglich abfragen
+                $weg = $e instanceof ShopNichtGefunden && ($l['quelle'] ?? '') === 'sync';
+                db_exec('UPDATE shop_listen SET status = ?, meldung = ?, geprueft_at = ?, aktiv = IF(?, 0, aktiv) WHERE id = ?',
+                    [$weg ? 'nicht_gefunden' : 'fehler', mb_substr($e->getMessage(), 0, 500), jetzt(), $weg ? 1 : 0, $l['id']]);
+            }
+        }
+        // 2. Zugeordnete Produkte mit faelligem Preis
+        $faelligeProdukte = db_alle("SELECT p.* FROM shop_produkte p WHERE p.shop = ?
+                AND EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.produkt_id = p.id AND ap.art <> 'abgelehnt')
+                AND (p.preis_at IS NULL OR p.preis_at < ?) AND (p.geprueft_at IS NULL OR p.geprueft_at < ?) AND p.status <> 'nicht_gefunden'
+                ORDER BY p.geprueft_at IS NOT NULL, p.geprueft_at LIMIT " . max(1, $maxPro), [$code, $faellig, $faellig]);
+        foreach ($faelligeProdukte as $p) {
+            if ($zeitUm()) { $status = 'teilweise'; break; }
+            $warten();
+            $z['geprueft']++;
+            [$s, $msg] = produkt_abruf_ausfuehren($m, $p);
+            if ($s === 'ok') { $z['aktualisiert']++; }
+            elseif ($s === 'gesperrt') { throw new ShopGesperrt((string) $msg); }
+            else { $z['fehler']++; $meldung = $msg; }
+            $log("$code {$p['nummer']}: $s");
+        }
+        if ($z['geprueft'] === 0) { $meldung = 'Nichts fällig'; }
+        elseif ($z['fehler'] && !$z['aktualisiert']) { $status = 'fehler'; }
+    } catch (ShopGesperrt $e) {
+        $status = 'gesperrt';
+        $meldung = $e->getMessage() . '. Preise bitte mit dem Lesezeichen (Browser-Import) oder von Hand aktualisieren.';
+        // Alle faelligen, zugeordneten Produkte dieses Ladens kennzeichnen
+        db_exec("UPDATE shop_produkte p SET status = 'gesperrt', meldung = ?, geprueft_at = ? WHERE p.shop = ? AND (p.preis_at IS NULL OR p.preis_at < ?)
+                 AND EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.produkt_id = p.id AND ap.art <> 'abgelehnt')", [mb_substr($e->getMessage(), 0, 500), jetzt(), $code, $faellig]);
+        $log("$code gesperrt: " . $e->getMessage());
+    } catch (Throwable $e) {
+        $status = 'fehler';
+        $meldung = mb_substr($e->getMessage(), 0, 1000);
+    }
+    if ($z['geprueft'] === 0 && $status === 'ok' && ($o['art'] ?? 'cron') === 'cron') {
+        // Haeufiger Cron ohne faellige Preise: kein Eintrag im Protokoll
+        db_exec('DELETE FROM shop_laeufe WHERE id = ?', [$laufId]);
+        return $z + ['status' => $status, 'meldung' => $meldung];
+    }
+    db_exec('UPDATE shop_laeufe SET beendet_at = ?, geprueft = ?, aktualisiert = ?, fehler = ?, status = ?, meldung = ? WHERE id = ?',
+        [jetzt(), $z['geprueft'], $z['aktualisiert'], $z['fehler'], $status, $meldung !== null ? mb_substr($meldung, 0, 1000) : null, $laufId]);
+    return $z + ['status' => $status, 'meldung' => $meldung];
+}
+
 // ------------------------------------------------------------------ Browser-Import
-/** Daten vom Lesezeichen speichern. -> {shop, produkte:[...], neu, aktualisiert} */
+/**
+ * Daten vom Lesezeichen speichern. -> {shop, produkte:[...], neu, aktualisiert, zugeordnet, sync}
+ * $d['l']: Links der Seite (Kategorien, Folgeseiten) fuer den Browser-Sync.
+ * Laeuft fuer den Laden ein Browser-Sync, ist auch eine Seite ohne Produkte ok (z.B. Startseite mit Kategorien).
+ */
 function browser_import(array $d, ?int $artikelId = null): array
 {
     $url = (string) ($d['url'] ?? '');
@@ -393,11 +422,12 @@ function browser_import(array $d, ?int $artikelId = null): array
     if (!$m) { throw new AppFehler('Die Seite gehört zu keinem bekannten Laden: ' . mb_substr($url, 0, 120)); }
     $teil = !empty($d['teil']); // Teil eines Sortiment-Sammlers: kein Log, keine Zuordnung (kommt mit sammler_abschluss)
     $produkte = $m->browser_parsen($d);
+    $browserSync = ($s = sync_laufend($m->code())) && $s['modus'] === 'browser';
     if (!$produkte) {
         if ($teil) { return ['shop' => $m->info(), 'neu' => 0, 'aktualisiert' => 0, 'gelesen' => 0]; }
-        throw new AppFehler('Auf dieser Seite wurden keine Produkte mit Preis gefunden. Bitte eine Produkt- oder Kategorieseite öffnen und warten, bis die Preise sichtbar sind.');
+        if (!$browserSync) { throw new AppFehler('Auf dieser Seite wurden keine Produkte mit Preis gefunden. Bitte eine Produkt- oder Kategorieseite öffnen und warten, bis die Preise sichtbar sind.'); }
     }
-    if (count($produkte) > 500) { $produkte = array_slice($produkte, 0, 500); }
+    if (count($produkte) > 1000) { $produkte = array_slice($produkte, 0, 1000); }
     $ids = [];
     $neu = 0;
     db_transaktion(static function () use ($m, $produkte, $teil, &$ids, &$neu) {
@@ -405,7 +435,7 @@ function browser_import(array $d, ?int $artikelId = null): array
             if (!db_wert('SELECT 1 FROM shop_produkte WHERE shop = ? AND nummer = ?', [$m->code(), $p['nummer']])) { $neu++; }
             $ids[] = produkt_ablegen($m->code(), $p, 'browser');
         }
-        if (!$teil) {
+        if ($produkte && !$teil) {
             db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, beendet_at, geprueft, aktualisiert, status, meldung) VALUES (?,?,?,?,?,?,?,?)',
                 [$m->code(), 'browser', jetzt(), jetzt(), count($produkte), count($produkte), 'ok', 'Browser-Import']);
         }
@@ -414,13 +444,18 @@ function browser_import(array $d, ?int $artikelId = null): array
         return ['shop' => $m->info(), 'neu' => $neu, 'aktualisiert' => count($ids) - $neu, 'gelesen' => count($ids)];
     }
     if ($artikelId && count($ids) === 1) { zuordnung_setzen($artikelId, $ids[0], 'manuell'); }
-    $zugeordnet = auto_zuordnen();
+    $links = array_values(array_filter((array) ($d['l'] ?? []), 'is_string'));
+    $mitPreis = count(array_filter($produkte, static fn ($p) => $p['preis'] !== null));
+    $fehler = isset($d['fehler']) && is_string($d['fehler']) && $d['fehler'] !== '' ? $d['fehler'] : null;
+    $sync = sync_browser_seite($m, $url, $links, count($produkte), $neu, $mitPreis, (int) ($d['max_prio'] ?? 9), $fehler);
+    $zugeordnet = $produkte ? auto_zuordnen() : 0;
     return [
         'shop' => $m->info(),
         'produkte' => array_map('produkt_laden', $ids),
         'neu' => $neu,
         'aktualisiert' => count($ids) - $neu,
         'zugeordnet' => $zugeordnet,
+        'sync' => $sync,
     ];
 }
 

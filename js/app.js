@@ -1,10 +1,12 @@
-// Einstieg: Routing, Kopfzeile, Login, Planuebersicht, Benutzermenue, Admin
-import { S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, istAdmin, ncAktiv, ncVerbunden, setzeMeNeuLaden, zeitraum, zeit, dDiff, dPlus, heuteIso } from './core.js';
+// Einstieg: Routing, Kopfzeile, Login, Planuebersicht, Benutzermenue
+import { S, app, $, esc, api, modal, toast, spinnerBtn, istAdmin, ncAktiv, ncVerbunden, setzeMeNeuLaden, zeitraum, dDiff, dPlus, heuteIso } from './core.js';
 import { ncVerbinden, ncInfo, setzeNcCallback } from './nc.js';
 import { zeigePlan } from './plan.js';
 import { zeigeRezepte, zeigeRezept, zeigeArtikel } from './rezepte.js';
 import { zeigePreise, zeigeImport } from './preise.js';
 import { zeigeSammler } from './sammler.js';
+import { zeigeAdmin } from './admin.js';
+import { zeigeOrg } from './org.js';
 
 // ======================================================================= Start
 async function ladeMe() {
@@ -24,7 +26,10 @@ function kopfRendern() {
   if (!u) { r.innerHTML = ''; nav.innerHTML = ''; return; }
   const teil = location.hash.replace(/^#\/?/, '').split('/')[0] || 'plaene';
   const link = (h, t, k) => `<a href="#/${h}" class="${k === teil || (k === 'plaene' && teil === 'plan') ? 'aktiv' : ''}">${t}</a>`;
-  nav.innerHTML = link('', 'Pläne', 'plaene') + link('rezepte', 'Rezepte', 'rezepte') + link('artikel', 'Artikel', 'artikel') + link('preise', 'Preise', 'preise') + (u.admin ? link('admin', 'Admin', 'admin') : '');
+  const eigene = (S.me.orgs || []).filter((o) => o.mitglied);
+  const orgLink = eigene.length ? link(eigene.length === 1 ? 'org/' + eigene[0].id : 'org', 'Organisation', 'org') : '';
+  nav.innerHTML = link('', 'Pläne', 'plaene') + link('rezepte', 'Rezepte', 'rezepte') + link('artikel', 'Artikel', 'artikel') + link('preise', 'Preise', 'preise')
+    + orgLink + (u.admin ? link('admin', 'Admin', 'admin') : '');
   r.innerHTML = `
     ${ncAktiv() ? `<button class="k-btn" id="k-nc" title="${ncVerbunden() ? 'Nextcloud: verbunden als ' + esc(S.me.nextcloud.user_id) : 'Nextcloud verbinden (optional)'}">
       <span class="nc-punkt ${ncVerbunden() ? 'ok' : ''}"></span><span class="lang">Nextcloud</span></button>` : ''}
@@ -37,7 +42,8 @@ function userMenu() {
   const u = S.me.user;
   const m = modal({
     titel: esc(u.name),
-    inhalt: `<p class="unter">Benutzername <code>${esc(u.username)}</code>${u.admin ? ' · Administrator' : ''}</p>
+    inhalt: `<p class="unter">Benutzername <code>${esc(u.username)}</code>${u.admin ? ' · Systemadmin' : ''}</p>
+      ${(S.me.orgs || []).filter((o) => o.mitglied).length ? `<p class="unter">${S.me.orgs.filter((o) => o.mitglied).map((o) => `<a href="#/org/${o.id}">${esc(o.name)}</a> (${o.rolle === 'admin' ? 'Admin' : 'Mitglied'})`).join(' · ')}</p>` : ''}
       <details><summary>Profil</summary><div class="abstand"></div>
         <div class="feld"><label>Name</label><input class="eingabe" id="p-name" value="${esc(u.name)}"></div>
         <div class="feld"><label>E-Mail (optional)</label><input class="eingabe" id="p-mail" type="email" value="${esc(u.email || '')}"></div>
@@ -84,10 +90,10 @@ export async function route() {
     else if (teile[0] === 'rezepte') await zeigeRezepte();
     else if (teile[0] === 'artikel') await zeigeArtikel();
     else if (teile[0] === 'preise') await zeigePreise();
-    else if (teile[0] === 'preisimport' && teile[1]) await zeigeImport(teile[1]);
-    else if (teile[0] === 'preisimport') location.hash = '#/preise';
+    else if (teile[0] === 'preisimport') await zeigeImport(teile[1] || null);
     else if (teile[0] === 'sammler') await zeigeSammler();
-    else if (teile[0] === 'admin' && istAdmin()) await zeigeAdmin();
+    else if (teile[0] === 'org') await zeigeOrg(teile[1] ? Number(teile[1]) : null, ladeMe);
+    else if (teile[0] === 'admin' && istAdmin()) await zeigeAdmin(teile[1] || 'crawler');
     else await zeigeUebersicht();
   } catch (e) {
     app.innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div><p><a href="#/">Zur Übersicht</a></p>`;
@@ -131,6 +137,7 @@ async function zeigeUebersicht() {
   const heute = heuteIso();
   const aktuell = plaene.filter((p) => p.end_datum >= heute);
   const vorbei = plaene.filter((p) => p.end_datum < heute);
+  const mehrereOrgs = new Set(plaene.map((p) => p.org_id)).size > 1 || (S.me.orgs || []).filter((o) => o.mitglied).length > 1;
   const karte = (p) => {
     const tage = dDiff(p.start_datum, p.end_datum) + 1;
     const laeuft = p.start_datum <= heute && p.end_datum >= heute;
@@ -138,6 +145,7 @@ async function zeigeUebersicht() {
       <div class="zeile-flex">
         ${laeuft ? '<span class="pill laeuft">● läuft</span>' : ''}
         <span class="pill rolle-${esc(p.rolle)}">${esc(ROLLEN_TEXT[p.rolle] || 'Admin')}${p.mitglied ? '' : ' (Admin)'}</span>
+        ${mehrereOrgs && p.org_name ? `<span class="pill">${esc(p.org_name)}</span>` : ''}
       </div>
       <div class="titel">${esc(p.name)}</div>
       <div class="unter">${esc(zeitraum(p.start_datum, p.end_datum))} · ${tage} Tag${tage === 1 ? '' : 'e'}</div>
@@ -161,9 +169,13 @@ async function zeigeUebersicht() {
 
 function neuerPlan() {
   const start = heuteIso();
+  let orgs = (S.me.orgs || []).filter((o) => o.mitglied);
+  if (!orgs.length && istAdmin()) orgs = S.me.orgs || [];
+  if (!orgs.length) { toast('Du gehörst zu keiner Organisation. Ein Admin muss dich zuerst aufnehmen.', 'fehler', 7000); return; }
   modal({
     titel: 'Neuer Plan',
     inhalt: `
+      ${orgs.length > 1 ? `<div class="feld"><label>Organisation</label><select class="eingabe" id="n-org">${orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select></div>` : ''}
       <div class="feld"><label>Name</label><input class="eingabe" id="n-name" placeholder="z.B. Sommerlager 2027" autofocus></div>
       <div class="raster-3">
         <div class="feld"><label>Erster Tag</label><input class="eingabe" type="date" id="n-start" value="${start}"></div>
@@ -178,7 +190,7 @@ function neuerPlan() {
       {
         text: 'Plan anlegen', klasse: 'primaer', aktion: async (el) => {
           const r = await api('api/plaene.php?aktion=erstellen', { body: {
-            name: $('#n-name', el).value, start_datum: $('#n-start', el).value, end_datum: $('#n-ende', el).value,
+            org_id: $('#n-org', el) ? Number($('#n-org', el).value) : orgs[0].id, name: $('#n-name', el).value, start_datum: $('#n-start', el).value, end_datum: $('#n-ende', el).value,
             personen: $('#n-pers', el).value, beschreibung: $('#n-beschr', el).value, standard_kategorien: $('#n-kat', el).checked,
           } });
           location.hash = '#/plan/' + r.id;
@@ -186,74 +198,6 @@ function neuerPlan() {
       },
     ],
   });
-}
-
-// ======================================================================= Admin
-async function zeigeAdmin() {
-  app.className = '';
-  app.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
-  const { users } = await api('api/admin.php?aktion=users');
-  app.innerHTML = `
-    <div class="b-kopf"><div><h1>Benutzer</h1><div class="unter">Lokale Konten. Neue Personen legst du hier an und gibst ihnen das Passwort weiter.</div></div>
-      <div class="aktionen"><button class="btn primaer" id="u-neu">+ Benutzer</button></div></div>
-    <div class="karte tabelle-scroll"><table class="admin-tabelle">
-      <thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th><th>Pläne</th><th>Letzter Login</th><th></th></tr></thead>
-      <tbody>${users.map((u) => `<tr class="${u.aktiv ? '' : 'inaktiv'}">
-        <td>${esc(u.name)}${u.email ? `<div class="unter">${esc(u.email)}</div>` : ''}</td>
-        <td><code>${esc(u.username)}</code></td>
-        <td>${u.role === 'admin' ? '<span class="pill rolle-manager">Admin</span>' : 'Benutzer'}${u.aktiv ? '' : ' <span class="pill warn">deaktiviert</span>'}</td>
-        <td>${u.plaene}</td>
-        <td>${u.last_login ? esc(zeit(u.last_login)) : '–'}</td>
-        <td class="r"><button class="btn klein" data-u="${u.id}">Bearbeiten</button></td></tr>`).join('')}</tbody>
-    </table></div>`;
-  $('#u-neu').onclick = () => userDialog(null);
-  $$('[data-u]').forEach((b) => { b.onclick = () => userDialog(users.find((u) => u.id === Number(b.dataset.u))); });
-}
-
-function userDialog(u) {
-  const neu = !u;
-  modal({
-    titel: neu ? 'Neuer Benutzer' : esc(u.name || u.username),
-    inhalt: `
-      <div class="raster-2">
-        <div class="feld"><label>Name</label><input class="eingabe" id="a-name" value="${esc(u?.name || '')}"></div>
-        <div class="feld"><label>Benutzername</label><input class="eingabe" id="a-user" value="${esc(u?.username || '')}" autocomplete="off"></div>
-      </div>
-      <div class="feld"><label>E-Mail (optional)</label><input class="eingabe" id="a-mail" type="email" value="${esc(u?.email || '')}"></div>
-      <div class="feld"><label>${neu ? 'Passwort (min. 10 Zeichen)' : 'Neues Passwort (leer = unverändert)'}</label>
-        <div class="zeile-flex"><input class="eingabe" id="a-pw" type="text" autocomplete="new-password" style="flex:1"><button class="btn" id="a-gen" type="button">Erzeugen</button></div></div>
-      <div class="zeile-flex">
-        <label class="check"><input type="checkbox" id="a-admin" ${u?.role === 'admin' ? 'checked' : ''}> Administrator</label>
-        <label class="check"><input type="checkbox" id="a-aktiv" ${!u || u.aktiv ? 'checked' : ''}> Aktiv</label>
-      </div>`,
-    links: neu ? [] : [{
-      text: 'Löschen', klasse: 'gefahr', aktion: async () => {
-        if (!(await bestaetigen('Benutzer löschen', `«${esc(u.username)}» endgültig löschen? Planmitgliedschaften gehen verloren. Alternativ nur deaktivieren.`, 'Löschen', 'gefahr'))) return false;
-        await api('api/admin.php?aktion=user_loeschen', { body: { id: u.id } });
-        toast('Benutzer gelöscht');
-        zeigeAdmin();
-      },
-    }],
-    knoepfe: [
-      { text: 'Abbrechen', wert: null },
-      {
-        text: 'Speichern', klasse: 'primaer', aktion: async (el) => {
-          await api('api/admin.php?aktion=user_speichern', { body: {
-            id: u?.id, name: $('#a-name', el).value, username: $('#a-user', el).value, email: $('#a-mail', el).value,
-            passwort: $('#a-pw', el).value, role: $('#a-admin', el).checked ? 'admin' : 'user', aktiv: $('#a-aktiv', el).checked,
-          } });
-          toast('Gespeichert', 'ok');
-          zeigeAdmin();
-        },
-      },
-    ],
-  });
-  $('#a-gen').onclick = () => {
-    const z = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const a = new Uint32Array(14);
-    crypto.getRandomValues(a);
-    $('#a-pw').value = [...a].map((n) => z[n % z.length]).join('');
-  };
 }
 
 // ======================================================================= Los

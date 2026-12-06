@@ -1,6 +1,7 @@
 <?php
 /**
- * Preise und Laeden (global fuer alle angemeldeten Personen; Laeufe und Listen nur Admins).
+ * Preise und Laeden (global fuer alle angemeldeten Personen). Crawler, Full Sync, Listen und
+ * Preisaktualisierung steuern Systemadmins ueber api/crawler.php.
  *
  * GET  ?aktion=shops                               -> Laeden mit Status, letzter Lauf, Listen
  * GET  ?aktion=produkte&q=&shop=&ohne=1            -> lokal gespeicherte Produkte
@@ -9,7 +10,8 @@
  * POST ?aktion=produkt_speichern  {id?, shop, name, marke, preis, packung_menge, packung_einheit, url, artikel_id?}
  * POST ?aktion=produkt_abrufen    {id}                           sofort beim Laden abrufen
  * POST ?aktion=produkt_loeschen   {id}                           (Admin)
- * POST ?aktion=import             {daten, artikel_id?}           Browser-Import (Lesezeichen; daten.teil=1: Seite eines Sortiment-Sammlers)
+ * POST ?aktion=import             {daten, artikel_id?}           Browser-Import (Lesezeichen); daten.l = Links fuer den Browser-Sync;
+ *                                                                daten.teil=1: Seite des Coop-Sortiment-Sammlers (kein Log, keine Zuordnung)
  * POST ?aktion=sammler_abschluss  {shop, gestartet, seiten, gelesen, neu, aktualisiert, abgebrochen?, meldung?}
  * GET  ?aktion=zuordnung&artikel_id=&q=            -> Zuordnungen + Vorschlaege
  * POST ?aktion=zuordnen           {artikel_id | artikel_name, produkt_id, art: manuell|abgelehnt|entfernen, bevorzugt?}
@@ -18,9 +20,6 @@
  * GET  ?aktion=status&namen=a|b|c                  -> Preisstatus je Artikelname
  * GET  ?aktion=ohne_zuordnung                      -> Artikel ohne Produkt
  * GET  ?aktion=laeufe                              -> letzte Aktualisierungen
- * POST ?aktion=aktualisieren      {shops?}                       Lauf jetzt starten (Admin, max. 50 s)
- * POST ?aktion=liste_speichern    {id?, url, name, aktiv}        (Admin)
- * POST ?aktion=liste_loeschen     {id}                           (Admin)
  * GET  ?aktion=rezept_kosten&id=&laden=
  */
 
@@ -43,7 +42,7 @@ function artikel_aus_eingabe(array $e): int
 
 switch ($aktion) {
     case 'shops':
-        json_antwort(['shops' => shops_uebersicht(), 'cron' => ['token' => env('CRON_TOKEN') !== null, 'letzter' => db_wert("SELECT MAX(gestartet_at) FROM shop_laeufe WHERE art = 'cron'")]]);
+        json_antwort(['shops' => shops_uebersicht(), 'cron' => ['token' => env('CRON_TOKEN') !== null, 'letzter' => app_status('cron_letzter')['geaendert_at'] ?? db_wert("SELECT MAX(gestartet_at) FROM shop_laeufe WHERE art = 'cron'")]]);
 
     case 'produkte':
         json_antwort(['produkte' => produkte_suchen((string) ($_GET['q'] ?? ''), ($_GET['shop'] ?? '') ?: null, (int) ($_GET['limit'] ?? 100), !empty($_GET['ohne']))]);
@@ -112,24 +111,6 @@ switch ($aktion) {
 
     case 'laeufe':
         json_antwort(['laeufe' => array_map('lauf_zeile', db_alle('SELECT * FROM shop_laeufe ORDER BY id DESC LIMIT 60'))]);
-
-    case 'aktualisieren':
-        nur_post();
-        if (!ist_admin($u)) { fehler('Nur für Administratoren', 403); }
-        @set_time_limit(90);
-        $shops = isset($e['shops']) ? array_values(array_filter((array) $e['shops'], 'is_string')) : null;
-        json_antwort(['ergebnis' => preise_aktualisieren(['art' => 'manuell', 'max_sekunden' => 50] + ($shops ? ['shops' => $shops] : []))]);
-
-    case 'liste_speichern':
-        nur_post();
-        if (!ist_admin($u)) { fehler('Nur für Administratoren', 403); }
-        json_antwort(['liste' => liste_speichern($e)]);
-
-    case 'liste_loeschen':
-        nur_post();
-        if (!ist_admin($u)) { fehler('Nur für Administratoren', 403); }
-        liste_loeschen((int) ($e['id'] ?? 0));
-        json_antwort(['ok' => true]);
 
     case 'rezept_kosten':
         json_antwort(rezept_kosten((int) ($_GET['id'] ?? 0), ($_GET['laden'] ?? '') ?: null));

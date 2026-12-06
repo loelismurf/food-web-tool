@@ -103,13 +103,110 @@ abstract class ShopModul
         return array_values($produkte);
     }
 
+    // ------------------------------------------------------------------ Full Sync
+    /**
+     * Wie kommt der Full Sync an alle Produkte?
+     *  'server'  = der Server liest Sitemaps und Kategorieseiten (in Schritten, Cron oder offener Admin-Tab)
+     *  'browser' = die Seiten werden im eigenen Browser geoeffnet und mit dem Lesezeichen eingelesen
+     *              (Bot-Schutz oder Preise erst im Browser). Der Server liest hoechstens die Sitemap.
+     *  ''        = kein Sync (eigene Preise)
+     */
+    public function sync_modus(): string { return $this->kann_abrufen() ? 'server' : ''; }
+
+    /** Einstiegspunkte des Full Syncs: [[url, art]], art = sitemap | liste */
+    public function sync_start(): array { return []; }
+
+    /** Darf die URL in die Warteschlange (z.B. nur deutsche Seiten)? */
+    public function sync_url_erlaubt(string $url): bool { return $this->erkennt($url); }
+
+    /** Reihenfolge in der Warteschlange: 0 = zuerst (Lebensmittel), 5 = normal, 9 = zuletzt */
+    public function sync_prioritaet(string $url): int { return 5; }
+
+    /** Browser-Sync, Modus «Automatisch» im Lesezeichen: 'fetch' (Produkte stehen im HTML) oder 'rahmen' (Seite im iframe aufbauen) */
+    public function browser_lesen(): string { return 'rahmen'; }
+
+    /** Kurzer Hinweis fuer den Admin-Bereich */
+    public function sync_hinweis(): string { return ''; }
+
+    /**
+     * Eine URL des Syncs verarbeiten.
+     * -> ['produkte' => [Produkt mit Preis ...], 'katalog' => [[nummer, name, url] ...], 'urls' => [[url, art] ...]]
+     * katalog = Produkte ohne Preis (z.B. aus der Sitemap); sie werden nur neu angelegt, nie ueberschrieben.
+     */
+    public function sync_url(string $url, string $art): array
+    {
+        $inhalt = $this->seite_holen($url);
+        if ($art === 'sitemap') { return $this->sitemap_lesen($inhalt); }
+        return ['produkte' => $this->html_parsen($inhalt, $url), 'katalog' => [], 'urls' => $this->listen_links($inhalt, $url)];
+    }
+
+    /** Sitemap(-Index) -> weitere Sitemaps, Produkte (Katalog) und Listenseiten */
+    public function sitemap_lesen(string $xml): array
+    {
+        $erg = ['produkte' => [], 'katalog' => [], 'urls' => []];
+        $istIndex = (bool) preg_match('#<sitemapindex[\s>]#i', $xml);
+        if (!preg_match_all('#<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*</loc>#i', $xml, $m)) { return $erg; }
+        foreach ($m[1] as $loc) {
+            $url = html_entity_decode(trim($loc), ENT_QUOTES | ENT_XML1, 'UTF-8');
+            if (!$this->sync_url_erlaubt($url)) { continue; }
+            if ($istIndex || preg_match('#sitemap[^/]*\.xml(\.gz)?$#i', $url)) { $erg['urls'][] = [$url, 'sitemap']; continue; }
+            $nr = $this->nummer_aus_url($url);
+            if ($nr !== null) {
+                $erg['katalog'][] = ['nummer' => $nr, 'name' => $this->name_aus_url($url) ?? ($this->name() . ' ' . $nr), 'url' => $url];
+            } elseif ($this->ist_liste($url)) {
+                $erg['urls'][] = [$url, 'liste'];
+            }
+        }
+        return $erg;
+    }
+
+    /** Links auf weitere Listen-/Kategorieseiten (Navigation, Unterkategorien, Seitenumbruch) */
+    public function listen_links(string $html, string $basisUrl): array
+    {
+        $erg = [];
+        if (!preg_match_all('#href\s*=\s*["\']([^"\'\#]+)#i', $html, $m)) { return []; }
+        foreach (array_unique($m[1]) as $href) {
+            $url = shop_url_absolut(html_entity_decode($href, ENT_QUOTES | ENT_HTML5, 'UTF-8'), $basisUrl);
+            if ($this->ist_liste($url) && $this->sync_url_erlaubt($url)) { $erg[] = [$url, 'liste']; }
+        }
+        return $erg;
+    }
+
+    /** Lesbarer Name aus dem Adress-Teil (Platzhalter, bis Preis und echter Name kommen) */
+    public function name_aus_url(string $url): ?string
+    {
+        $pfad = (string) parse_url($url, PHP_URL_PATH);
+        $teile = array_values(array_filter(explode('/', $pfad), static fn ($t) => $t !== '' && !preg_match('/^\d+$/', $t) && !in_array($t, ['p', 'product', 'produkt', 'de', 'fr', 'it', 'en'], true)));
+        if (!$teile) { return null; }
+        $slug = preg_replace('/-?\d{6,}$/', '', urldecode(end($teile)));
+        $name = trim(preg_replace('/\s+/', ' ', str_replace(['-', '_'], ' ', $slug)));
+        return $name !== '' ? mb_strtoupper(mb_substr($name, 0, 1)) . mb_substr($name, 1) : null;
+    }
+
+    // ------------------------------------------------------------------ Zugangsdaten (optional)
+    /**
+     * Felder fuer ein Login beim Laden, z.B. [['name' => 'benutzer', 'label' => 'E-Mail'], ['name' => 'passwort', 'label' => 'Passwort', 'geheim' => true]].
+     * Leer = der Laden braucht kein Login. Nur fuer Laeden, deren Preise erst nach dem Login sichtbar sind
+     * (z.B. Grosshandel). Ein Login hebt keinen Bot-Schutz auf.
+     */
+    public function zugang_felder(): array { return []; }
+
+    /** Zusaetzliche HTTP-Header (z.B. Cookie nach dem Login) fuer seite_holen() */
+    protected array $http_header = [];
+
+    /** Mit den gespeicherten Zugangsdaten anmelden (setzt $http_header). Wirft RuntimeException/ShopGesperrt. */
+    public function anmelden(array $zugang): void
+    {
+        throw new RuntimeException($this->name() . ' bietet kein Login an');
+    }
+
     /** Seite per GET holen; Sperren und Fehler als Exception */
     protected function seite_holen(string $url): string
     {
         if (!shop_robots_erlaubt($url)) {
             throw new ShopGesperrt('robots.txt des Ladens erlaubt diesen Abruf nicht');
         }
-        $r = shop_http_get($url);
+        $r = shop_http_get($url, $this->http_header);
         $body = $r['body'];
         $bot = stripos($body, 'captcha-delivery.com') !== false || stripos($body, 'datadome') !== false
             || stripos($body, '<TITLE>Access Denied</TITLE>') !== false || stripos($body, 'cf-challenge') !== false;
@@ -136,7 +233,7 @@ abstract class ShopModul
                 'name' => $ld['name'] ?? null, 'sku' => $ld['sku'] ?? null, 'gtin' => $ld['gtin'] ?? null,
                 'brand' => $ld['brand'] ?? null, 'url' => $ld['url'] ?? null,
                 'offers' => ['price' => $ld['price'] ?? null, 'priceCurrency' => $ld['currency'] ?? 'CHF'],
-            ], $url, implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? []))));
+            ], $url, is_string($ld['size'] ?? null) && $ld['size'] !== '' ? $ld['size'] : implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? []))));
             if ($p) { $produkte[$p['nummer']] = $p; }
         }
         // Produktseite ohne JSON-LD: Titel + Preistext der Seite
@@ -249,7 +346,8 @@ abstract class ShopModul
     /** Fuer die Oberflaeche */
     public function info(): array
     {
-        return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen(), 'sammler' => $this->hat_sammler()];
+        return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen(),
+            'sync_modus' => $this->sync_modus(), 'sync_hinweis' => $this->sync_hinweis(), 'zugang_felder' => $this->zugang_felder(), 'sammler' => $this->hat_sammler()];
     }
 }
 
@@ -268,7 +366,7 @@ function shop_user_agent(): string
 }
 
 /** GET mit ehrlichem User-Agent. -> ['status', 'body'] */
-function shop_http_get(string $url): array
+function shop_http_get(string $url, array $header = []): array
 {
     if (!preg_match('#^https://#i', $url)) { throw new RuntimeException('Nur https-Adressen'); }
     $ch = curl_init($url);
@@ -282,7 +380,7 @@ function shop_http_get(string $url): array
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_ENCODING => '',
         CURLOPT_USERAGENT => shop_user_agent(),
-        CURLOPT_HTTPHEADER => ['Accept: text/html,application/xhtml+xml', 'Accept-Language: de-CH,de;q=0.9'],
+        CURLOPT_HTTPHEADER => array_merge(['Accept: text/html,application/xhtml+xml,application/xml', 'Accept-Language: de-CH,de;q=0.9'], $header),
     ]);
     $body = curl_exec($ch);
     $err = curl_error($ch);
@@ -424,6 +522,10 @@ function shop_preis_aus_text(string $text): ?float
     }
     if (preg_match('/(?<![\d.,])(\d{1,4})[.,](\d{2})(?![\d%]|\s*(?:%|g|kg|ml|l|cl|dl)\b)/iu', $t, $m)) {
         return round((float) ($m[1] . '.' . $m[2]), 2);
+    }
+    // Ganze Franken: «3.–» / «3.-»
+    if (preg_match('/(?<![\d.,])(\d{1,4})\.[–-]{1,2}(?!\d)/u', $t, $m)) {
+        return (float) $m[1];
     }
     return null;
 }
