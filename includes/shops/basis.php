@@ -46,6 +46,12 @@ abstract class ShopModul
     /** URL einer Produktseite aus der Nummer (falls keine gespeicherte URL vorhanden) */
     abstract public function produkt_url(string $nummer): string;
 
+    /**
+     * Gibt es fuer diesen Laden das Lesezeichen «Sortiment → Riko», das alle Kategorieseiten im Browser liest?
+     * Dann nimmt die App postMessage-Daten von dieser Herkunft (basis_url) an.
+     */
+    public function hat_sammler(): bool { return false; }
+
     /** Kann das Modul ueberhaupt automatisch abrufen? (eigen/manuell: nein) */
     public function kann_abrufen(): bool { return true; }
 
@@ -149,7 +155,38 @@ abstract class ShopModul
             $p = $this->produkt_aus_kachel((string) ($k['href'] ?? ''), (string) ($k['text'] ?? ''), (string) ($k['label'] ?? ''));
             if ($p && !isset($produkte[$p['nummer']])) { $produkte[$p['nummer']] = $p; }
         }
+        // Strukturierte Produkte (Sortiment-Sammler, z.B. Coop: Kachel-JSON der Kategorieseiten)
+        foreach ((array) ($d['s'] ?? []) as $s) {
+            if (!is_array($s)) { continue; }
+            $p = $this->produkt_aus_struktur($s, $url);
+            if ($p) { $produkte[$p['nummer']] = $p; }
+        }
         return array_values($produkte);
+    }
+
+    /**
+     * Ein strukturiertes Produkt: {nr, name, marke, href, menge («2.3kg», «6 x 1.5l»), preis, grund («0.26/100g»), kat}
+     * Fehlt die Packungsgroesse, wird sie aus Preis und Grundpreis berechnet.
+     */
+    protected function produkt_aus_struktur(array $s, string $seitenUrl): ?array
+    {
+        $href = is_string($s['href'] ?? null) ? shop_url_absolut($s['href'], $this->basis_url()) : '';
+        if ($href !== '' && !$this->erkennt($href)) { return null; }
+        $nr = $href !== '' ? $this->nummer_aus_url($href) : null;
+        $nr ??= preg_match('/^\d{4,20}$/', (string) ($s['nr'] ?? '')) ? (string) $s['nr'] : null;
+        $name = shop_text((string) ($s['name'] ?? ''), 250);
+        if ($nr === null || $name === '') { return null; }
+        $preis = is_numeric($s['preis'] ?? null) && (float) $s['preis'] > 0 ? round((float) $s['preis'], 2) : null;
+        $mengeText = shop_text((string) ($s['menge'] ?? ''), 60);
+        [$menge, $einheit] = ($mengeText !== '' ? shop_packung_parsen($mengeText) : null) ?? shop_packung_parsen($name) ?? [null, null];
+        if ($menge === null && $preis !== null) {
+            [$menge, $einheit] = shop_packung_aus_grundpreis($preis, (string) ($s['grund'] ?? '')) ?? [null, null];
+        }
+        $marke = shop_text((string) ($s['marke'] ?? ''), 120);
+        $p = $this->produkt($nr, $name, $marke !== '' ? $marke : null, $href !== '' ? $href : $this->produkt_url($nr), $preis, $menge, $einheit);
+        $kat = shop_text((string) ($s['kat'] ?? ''), 250);
+        $p['kategorie'] = $kat !== '' ? $kat : null;
+        return $p;
     }
 
     // ------------------------------------------------------------------ Parser (ueberschreibbar)
@@ -212,7 +249,7 @@ abstract class ShopModul
     /** Fuer die Oberflaeche */
     public function info(): array
     {
-        return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen()];
+        return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen(), 'sammler' => $this->hat_sammler()];
     }
 }
 
@@ -392,6 +429,21 @@ function shop_preis_aus_text(string $text): ?float
 }
 
 /**
+ * Packungsgroesse aus Preis und Grundpreis: 2.60 bei «0.26/100g» -> [1000, 'g']. Auf eine sinnvolle Groesse gerundet.
+ */
+function shop_packung_aus_grundpreis(float $preis, string $grund): ?array
+{
+    if (!preg_match('~(\d+(?:[.,]\d+)?)\s*/\s*(\d*(?:[.,]\d+)?)\s*([a-zA-Zäöü]+)~u', $grund, $m)) { return null; }
+    $gp = (float) str_replace(',', '.', $m[1]);
+    if ($gp <= 0) { return null; }
+    $bezug = shop_packung_parsen(($m[2] !== '' ? $m[2] : '1') . ' ' . $m[3]);
+    if (!$bezug) { return null; }
+    $menge = $preis / $gp * $bezug[0];
+    $menge = $bezug[1] === 'Stk' ? round($menge) : ($menge >= 100 ? round($menge / 5) * 5 : round($menge));
+    return $menge > 0 ? [(float) $menge, $bezug[1]] : null;
+}
+
+/**
  * Packungsgroesse aus Text -> [menge, basiseinheit (g|ml|Stk)] oder null.
  * «3 Liter», «3l», «500g», «1.5 kg», «6 x 1.5 l», «4x125g», «10 Stück», «ca. 1 kg»
  */
@@ -399,7 +451,7 @@ function shop_packung_parsen(string $text): ?array
 {
     $t = str_replace(',', '.', mb_strtolower($text));
     $einheiten = ['kg' => ['g', 1000], 'g' => ['g', 1], 'gr' => ['g', 1], 'mg' => ['g', 0.001], 'l' => ['ml', 1000], 'liter' => ['ml', 1000], 'lt' => ['ml', 1000],
-        'dl' => ['ml', 100], 'cl' => ['ml', 10], 'ml' => ['ml', 1], 'stück' => ['Stk', 1], 'stk' => ['Stk', 1], 'stk.' => ['Stk', 1], 'st' => ['Stk', 1], 'pce' => ['Stk', 1], 'pcs' => ['Stk', 1], 'rollen' => ['Stk', 1], 'beutel' => ['Stk', 1], 'eier' => ['Stk', 1]];
+        'dl' => ['ml', 100], 'cl' => ['ml', 10], 'ml' => ['ml', 1], 'stück' => ['Stk', 1], 'stk' => ['Stk', 1], 'stk.' => ['Stk', 1], 'st' => ['Stk', 1], 'pce' => ['Stk', 1], 'pcs' => ['Stk', 1], 'rollen' => ['Stk', 1], 'beutel' => ['Stk', 1], 'eier' => ['Stk', 1], 'bund' => ['Stk', 1], 'bd' => ['Stk', 1]];
     $muster = implode('|', array_map(static fn ($e) => preg_quote($e, '/'), array_keys($einheiten)));
     // Vielfache «6 x 1.5 l»
     if (preg_match('/(\d+)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(' . $muster . ')(?![a-zäöü])/u', $t, $m)) {

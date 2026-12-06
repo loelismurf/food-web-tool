@@ -4,6 +4,7 @@ import { ncVerbinden, ncInfo, setzeNcCallback } from './nc.js';
 import { zeigePlan } from './plan.js';
 import { zeigeRezepte, zeigeRezept, zeigeArtikel } from './rezepte.js';
 import { zeigePreise, zeigeImport } from './preise.js';
+import { zeigeSammler } from './sammler.js';
 
 // ======================================================================= Start
 async function ladeMe() {
@@ -85,6 +86,7 @@ export async function route() {
     else if (teile[0] === 'preise') await zeigePreise();
     else if (teile[0] === 'preisimport' && teile[1]) await zeigeImport(teile[1]);
     else if (teile[0] === 'preisimport') location.hash = '#/preise';
+    else if (teile[0] === 'sammler') await zeigeSammler();
     else if (teile[0] === 'admin' && istAdmin()) await zeigeAdmin();
     else await zeigeUebersicht();
   } catch (e) {

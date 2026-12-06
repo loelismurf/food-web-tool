@@ -9,7 +9,8 @@
  * POST ?aktion=produkt_speichern  {id?, shop, name, marke, preis, packung_menge, packung_einheit, url, artikel_id?}
  * POST ?aktion=produkt_abrufen    {id}                           sofort beim Laden abrufen
  * POST ?aktion=produkt_loeschen   {id}                           (Admin)
- * POST ?aktion=import             {daten, artikel_id?}           Browser-Import (Lesezeichen)
+ * POST ?aktion=import             {daten, artikel_id?}           Browser-Import (Lesezeichen; daten.teil=1: Seite eines Sortiment-Sammlers)
+ * POST ?aktion=sammler_abschluss  {shop, gestartet, seiten, gelesen, neu, aktualisiert, abgebrochen?, meldung?}
  * GET  ?aktion=zuordnung&artikel_id=&q=            -> Zuordnungen + Vorschlaege
  * POST ?aktion=zuordnen           {artikel_id | artikel_name, produkt_id, art: manuell|abgelehnt|entfernen, bevorzugt?}
  * POST ?aktion=auto_zuordnen      {artikel_id?}
@@ -80,6 +81,10 @@ switch ($aktion) {
         if (!is_array($daten)) { fehler('Keine Daten'); }
         $aid = !empty($e['artikel_id']) ? (int) $e['artikel_id'] : null;
         json_antwort(browser_import($daten, $aid));
+
+    case 'sammler_abschluss':
+        nur_post();
+        json_antwort(sammler_abschluss($e));
 
     case 'zuordnung':
         json_antwort(artikel_zuordnung((int) ($_GET['artikel_id'] ?? 0), ($_GET['q'] ?? '') !== '' ? (string) $_GET['q'] : null));

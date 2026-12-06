@@ -385,19 +385,28 @@ function browser_import(array $d, ?int $artikelId = null): array
     $url = (string) ($d['url'] ?? '');
     $m = shop_fuer_url($url);
     if (!$m) { throw new AppFehler('Die Seite gehört zu keinem bekannten Laden: ' . mb_substr($url, 0, 120)); }
+    $teil = !empty($d['teil']); // Teil eines Sortiment-Sammlers: kein Log, keine Zuordnung (kommt mit sammler_abschluss)
     $produkte = $m->browser_parsen($d);
-    if (!$produkte) { throw new AppFehler('Auf dieser Seite wurden keine Produkte mit Preis gefunden. Bitte eine Produkt- oder Kategorieseite öffnen und warten, bis die Preise sichtbar sind.'); }
+    if (!$produkte) {
+        if ($teil) { return ['shop' => $m->info(), 'neu' => 0, 'aktualisiert' => 0, 'gelesen' => 0]; }
+        throw new AppFehler('Auf dieser Seite wurden keine Produkte mit Preis gefunden. Bitte eine Produkt- oder Kategorieseite öffnen und warten, bis die Preise sichtbar sind.');
+    }
     if (count($produkte) > 500) { $produkte = array_slice($produkte, 0, 500); }
     $ids = [];
     $neu = 0;
-    db_transaktion(static function () use ($m, $produkte, &$ids, &$neu) {
+    db_transaktion(static function () use ($m, $produkte, $teil, &$ids, &$neu) {
         foreach ($produkte as $p) {
             if (!db_wert('SELECT 1 FROM shop_produkte WHERE shop = ? AND nummer = ?', [$m->code(), $p['nummer']])) { $neu++; }
             $ids[] = produkt_ablegen($m->code(), $p, 'browser');
         }
-        db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, beendet_at, geprueft, aktualisiert, status, meldung) VALUES (?,?,?,?,?,?,?,?)',
-            [$m->code(), 'browser', jetzt(), jetzt(), count($produkte), count($produkte), 'ok', 'Browser-Import']);
+        if (!$teil) {
+            db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, beendet_at, geprueft, aktualisiert, status, meldung) VALUES (?,?,?,?,?,?,?,?)',
+                [$m->code(), 'browser', jetzt(), jetzt(), count($produkte), count($produkte), 'ok', 'Browser-Import']);
+        }
     });
+    if ($teil) {
+        return ['shop' => $m->info(), 'neu' => $neu, 'aktualisiert' => count($ids) - $neu, 'gelesen' => count($ids)];
+    }
     if ($artikelId && count($ids) === 1) { zuordnung_setzen($artikelId, $ids[0], 'manuell'); }
     $zugeordnet = auto_zuordnen();
     return [
@@ -407,6 +416,22 @@ function browser_import(array $d, ?int $artikelId = null): array
         'aktualisiert' => count($ids) - $neu,
         'zugeordnet' => $zugeordnet,
     ];
+}
+
+/**
+ * Abschluss eines Sortiment-Sammlers (Lesezeichen «Sortiment → Riko»): ein Eintrag im Log, dann automatisch zuordnen.
+ * $z: {shop, gestartet (ISO), seiten, gelesen, neu, aktualisiert, abgebrochen?, meldung?}
+ */
+function sammler_abschluss(array $z): array
+{
+    $m = shop_modul((string) ($z['shop'] ?? ''));
+    $zahl = static fn ($k) => max(0, min(1000000, (int) ($z[$k] ?? 0)));
+    $start = strtotime((string) ($z['gestartet'] ?? '')) ?: time();
+    $status = !empty($z['abgebrochen']) ? 'teilweise' : 'ok';
+    $meldung = 'Sortiment-Sammler: ' . $zahl('seiten') . ' Seiten, ' . $zahl('neu') . ' neu' . (!empty($z['meldung']) ? ' – ' . shop_text((string) $z['meldung'], 300) : '');
+    db_exec('INSERT INTO shop_laeufe (shop, art, gestartet_at, beendet_at, geprueft, aktualisiert, status, meldung) VALUES (?,?,?,?,?,?,?,?)',
+        [$m->code(), 'browser', gmdate('Y-m-d H:i:s', $start), jetzt(), $zahl('gelesen'), $zahl('gelesen'), $status, mb_substr($meldung, 0, 500)]);
+    return ['zugeordnet' => auto_zuordnen()];
 }
 
 // ------------------------------------------------------------------ Harmonisierung
