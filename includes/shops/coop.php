@@ -22,6 +22,8 @@ final class ShopCoop extends ShopModul
     public function farbe(): string { return '#e2001a'; }
     public function basis_url(): string { return 'https://www.coop.ch'; }
     public function hat_sammler(): bool { return true; }
+    /** Der Server wird von DataDome gesperrt: kein Cron-Abruf, Preise nur ueber den Sammler/das Lesezeichen */
+    public function kann_abrufen(): bool { return false; }
 
     public function nummer_aus_url(string $url): ?string
     {

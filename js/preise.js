@@ -126,9 +126,12 @@ export async function zeigePreise() {
     </div>
     <div class="shop-raster">${shops.map((s) => `
       <section class="karte pad shop-karte" style="--f:${esc(s.farbe)}">
-        <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${s.automatisch ? '<span class="pill">täglich automatisch</span>' : '<span class="pill">von Hand</span>'}</div>
+        <div class="zeile-flex"><h2 style="margin:0">${esc(s.name)}</h2><span class="spacer"></span>${s.sammler ? '<span class="pill">per Lesezeichen</span>' : s.automatisch ? '<span class="pill">täglich automatisch</span>' : '<span class="pill">von Hand</span>'}</div>
         <div class="shop-zahlen"><div><b>${s.produkte}</b><span>Produkte</span></div><div><b>${s.mit_preis}</b><span>mit Preis</span></div><div><b>${s.zugeordnet}</b><span>zugeordnet</span></div></div>
-        ${s.automatisch ? lauf(s.lauf) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
+        ${s.sammler ? `${s.lauf ? lauf(s.lauf) : '<div class="unter">Noch nie gesammelt</div>'}
+          <p class="unter" style="margin:8px 0 6px">${esc(s.name)} sperrt Abrufe vom Server. Das Sortiment liest das Lesezeichen in deinem Browser: ${esc(new URL(s.basis_url).host)} öffnen, Lesezeichen anklicken, «Sammeln starten».</p>
+          <div class="zeile-flex"><a class="btn lesezeichen" data-sammler-lz href="#" title="In die Lesezeichenleiste ziehen">🛒 ${esc(s.name)}-Sortiment → Riko</a><span class="unter">← in die Lesezeichenleiste ziehen</span></div>`
+        : s.automatisch ? lauf(s.lauf) : '<div class="unter">Preise für Bäckerei, Metzgerei, Grosshandel … von Hand erfassen.</div>'}
         ${s.automatisch ? `<details class="shop-listen"><summary>Listen (${s.listen.length})</summary>
           <p class="unter">Kategorieseiten, die täglich mitgelesen werden – liefern viele Produkte auf einmal.</p>
           ${s.listen.map((l) => `<div class="liste-zeile"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name || l.url)}</a> ${l.status ? statusPill(l.status) : ''} <span class="unter">${l.produkte} Prod.${l.geprueft_at ? ', ' + esc(alter(l.geprueft_at)) : ''}</span>${admin ? ` <button class="mini" data-liste-weg="${l.id}" title="Entfernen">×</button>` : ''}${l.meldung ? `<div class="unter klein-text">${esc(l.meldung)}</div>` : ''}</div>`).join('') || '<div class="unter">Keine.</div>'}
@@ -138,13 +141,9 @@ export async function zeigePreise() {
     </div>
     <section class="karte pad" style="margin-top:16px">
       <h2>Lesezeichen «Preis → Riko»</h2>
-      <p class="unter">Manche Läden sperren automatische Abrufe (z.B. Coop mit Bot-Schutz) oder bauen die Seite erst im Browser auf (Migros). Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
+      <p class="unter">Für einzelne Seiten: Manche Läden bauen die Seite erst im Browser auf (Migros) oder sperren automatische Abrufe. Dann hilft das Lesezeichen: Seite des Ladens im eigenen Browser öffnen (Produkt- oder Kategorieseite), Lesezeichen anklicken – die Produkte mit Preis landen hier.</p>
       <div class="zeile-flex"><a class="btn lesezeichen" id="pr-lz" href="#" title="In die Lesezeichenleiste ziehen">🛒 Preis → Riko</a>
         <span class="unter">← in die Lesezeichenleiste ziehen (Ctrl+Shift+B blendet sie ein)</span></div>
-      <h2 style="margin-top:18px">Lesezeichen «Coop-Sortiment → Riko»</h2>
-      <p class="unter">Liest das ganze Lebensmittel-Sortiment von Coop (oder einzelne Kategorien) in deinem Browser: coop.ch öffnen, Lesezeichen anklicken, Kategorien wählen, «Sammeln starten». Es öffnet sich ein Riko-Fenster, das die Produkte speichert. Pro Seite 200 Produkte und 5 Sekunden Pause (wie es Coop in der robots.txt verlangt) – das ganze Sortiment dauert einige Minuten. Bei einer Sperre (Captcha) bricht es ab.</p>
-      <div class="zeile-flex"><a class="btn lesezeichen" id="pr-sammler" href="#" title="In die Lesezeichenleiste ziehen">🛒 Coop-Sortiment → Riko</a>
-        <span class="unter">← in die Lesezeichenleiste ziehen</span></div>
       <p class="unter">${cron.letzter ? `Letzter automatischer Lauf: ${esc(zeit(cron.letzter))}.` : 'Der tägliche Lauf (cron.php) ist noch nie gelaufen.'} Eingerichtet wird er als Cronjob auf dem Server (siehe README).</p>
     </section>
     ${ohne.length ? `<section class="karte pad" style="margin-top:16px">
@@ -163,8 +162,10 @@ export async function zeigePreise() {
 
   $('#pr-lz').href = lesezeichenUrl();
   $('#pr-lz').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf der Seite des Ladens anklicken.', '', 6000); };
-  $('#pr-sammler').href = sammlerUrl();
-  $('#pr-sammler').onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken.', '', 6000); };
+  $$('[data-sammler-lz]').forEach((a) => {
+    a.href = sammlerUrl();
+    a.onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken. Es liest alle Kategorien Seite für Seite (200 Produkte, 5 s Pause) und speichert sie hier.', '', 8000); };
+  });
   $('#pr-url').onclick = () => produktPerUrl().then((p) => p && zeigePreise());
   $('#pr-eigen').onclick = () => produktDialog(null).then((p) => p && zeigePreise());
   if ($('#pr-lauf')) {

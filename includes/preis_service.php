@@ -53,7 +53,10 @@ function shops_uebersicht(): array
     }
     $erg = [];
     foreach (shop_module() as $code => $m) {
-        $lauf = db_eins('SELECT * FROM shop_laeufe WHERE shop = ? AND art <> ? ORDER BY id DESC LIMIT 1', [$code, 'browser']);
+        // Laeden mit Sammler: letzter Sammler-Lauf, sonst letzter Crawler-Lauf
+        $lauf = $m->hat_sammler()
+            ? db_eins("SELECT * FROM shop_laeufe WHERE shop = ? AND art = 'browser' AND meldung LIKE 'Sortiment-Sammler%' ORDER BY id DESC LIMIT 1", [$code])
+            : db_eins('SELECT * FROM shop_laeufe WHERE shop = ? AND art <> ? ORDER BY id DESC LIMIT 1', [$code, 'browser']);
         $erg[] = $m->info() + [
             'produkte' => (int) ($zahlen[$code]['n'] ?? 0),
             'mit_preis' => (int) ($zahlen[$code]['mit_preis'] ?? 0),
@@ -247,7 +250,10 @@ function produkt_neu_abrufen(int $id): array
     $p = db_eins('SELECT * FROM shop_produkte WHERE id = ?', [$id]);
     if (!$p) { throw new AppFehler('Produkt nicht gefunden', 404); }
     $m = shop_modul($p['shop']);
-    if (!$m->kann_abrufen()) { return ['produkt' => produkt_zeile($p), 'abruf' => 'manuell', 'meldung' => 'Preis wird von Hand gepflegt']; }
+    if (!$m->kann_abrufen()) {
+        $meldung = $m->hat_sammler() ? $m->name() . ' sperrt automatische Abrufe – Preise kommen über das Lesezeichen «' . $m->name() . '-Sortiment → Riko»' : 'Preis wird von Hand gepflegt';
+        return ['produkt' => produkt_zeile($p), 'abruf' => 'manuell', 'meldung' => $meldung];
+    }
     [$status, $meldung] = produkt_abruf_ausfuehren($m, $p);
     return ['produkt' => produkt_laden($id), 'abruf' => $status, 'meldung' => $meldung];
 }
