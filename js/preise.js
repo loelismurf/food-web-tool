@@ -33,11 +33,13 @@ function grundpreis(p) {
 const produktText = (p) => `${p.marke && !p.name.toLowerCase().includes(p.marke.toLowerCase()) ? esc(p.marke) + ' ' : ''}${esc(p.name)}`;
 
 // ======================================================================= Lesezeichen (Browser-Import)
-// Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat: scrollt die Seite durch, damit
-// nachgeladene Produkte erscheinen, liest schema.org-Produkte, Produktkacheln und Kategorie-Links und schickt
-// sie per postMessage an das App-Fenster (nur an den Ursprung der App). Die App antwortet mit dem Ergebnis
-// und - waehrend eines Browser-Syncs - mit der naechsten Seite. Es wird nichts automatisch abgerufen:
-// jede Seite oeffnet und liest die Person selbst.
+// Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat. Es liest schema.org-Produkte,
+// Produktkacheln, eingebettete Produktdaten (Coop) und Kategorie-Links und schickt sie per postMessage an das
+// App-Fenster (nur an den Ursprung der App; ein direkter fetch zur App scheitert an der CSP der Laeden).
+// Waehrend eines Browser-Syncs antwortet die App mit der naechsten Seite. «Automatisch» arbeitet dann die
+// Warteschlange im selben Tab ab: Coop-Seiten per fetch (gleicher Ursprung, eigene Browser-Sitzung),
+// Migros-Seiten (SPA) in einem kleinen iframe. Feste Pause zwischen den Seiten. Zeigt der Laden eine Pruefung
+// (Captcha), haelt der Lauf an und die Person loest sie selbst.
 function lesezeichenQuelle(A) {
   var O = new URL(A).origin;
   var w = window.open(A + '#/preisimport', 'riko_import');
@@ -46,36 +48,69 @@ function lesezeichenQuelle(A) {
   if (alt) alt.remove();
   var box = document.createElement('div');
   box.id = 'riko-box';
-  box.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;width:320px;background:#fff;color:#1f2a24;border:2px solid #2f6b4f;border-radius:12px;padding:12px 14px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);text-align:left';
+  box.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;width:340px;background:#fff;color:#1f2a24;border:2px solid #2f6b4f;border-radius:12px;padding:12px 14px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);text-align:left';
   document.body.appendChild(box);
-  var zu = function () { box.remove(); };
-  var zeige = function (text, knoepfe) {
-    box.textContent = '';
+  var inhalt = document.createElement('div');
+  box.appendChild(inhalt);
+  var rahmenBox = null;
+  var rahmen = null;
+  var zu = function () { lauf.aktiv = false; box.remove(); };
+  var knopf = function (k) {
+    var x = document.createElement(k[3] ? 'select' : 'button');
+    if (k[3]) {
+      k[3].forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; x.appendChild(op); });
+      x.value = String(k[4]);
+      x.onchange = function () { k[1](x.value); };
+      x.style.cssText = 'font:13px system-ui,sans-serif;padding:5px;border-radius:8px;border:1px solid #2f6b4f;margin:0;max-width:100%';
+      return x;
+    }
+    x.type = 'button';
+    x.textContent = k[0];
+    x.style.cssText = 'font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:1px solid #2f6b4f;cursor:pointer;margin:0';
+    x.style.background = k[2] ? '#2f6b4f' : '#fff';
+    x.style.color = k[2] ? '#fff' : '#2f6b4f';
+    x.onclick = k[1];
+    return x;
+  };
+  var zeige = function (text, knoepfe, klein) {
+    inhalt.textContent = '';
     var b = document.createElement('b');
     b.textContent = '🛒 Riko Menüplan';
-    box.appendChild(b);
+    inhalt.appendChild(b);
     var p = document.createElement('div');
     p.textContent = text;
-    p.style.marginTop = '4px';
-    box.appendChild(p);
-    if (!knoepfe) return;
+    p.style.cssText = 'margin-top:4px;white-space:pre-line';
+    inhalt.appendChild(p);
+    if (klein) { var q = document.createElement('div'); q.textContent = klein; q.style.cssText = 'margin-top:4px;font-size:12px;color:#5b6b62;word-break:break-all'; inhalt.appendChild(q); }
+    if (!knoepfe || !knoepfe.length) return;
     var z = document.createElement('div');
-    z.style.cssText = 'margin-top:10px;display:flex;gap:8px;flex-wrap:wrap';
-    knoepfe.forEach(function (k) {
-      var x = document.createElement('button');
-      x.type = 'button';
-      x.textContent = k[0];
-      x.style.cssText = 'font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:1px solid #2f6b4f;cursor:pointer;margin:0';
-      x.style.background = k[2] ? '#2f6b4f' : '#fff';
-      x.style.color = k[2] ? '#fff' : '#2f6b4f';
-      x.onclick = k[1];
-      z.appendChild(x);
-    });
-    box.appendChild(z);
+    z.style.cssText = 'margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center';
+    knoepfe.forEach(function (k) { z.appendChild(knopf(k)); });
+    inhalt.appendChild(z);
   };
   if (!w) { zeige('Das App-Fenster wurde blockiert. Bitte Popups für diese Seite erlauben und nochmals klicken.', [['Schliessen', zu]]); return; }
+  var warte = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
-  var lesen = function () {
+  // Text einer Kachel: innerText, sonst Textknoten (content-visibility, geparste Dokumente ohne Layout)
+  var kachelText = function (c) {
+    var x = (c.innerText || '');
+    if (/\n/.test(x) && /\d/.test(x)) return x.replace(/\s*\n\s*/g, ' | ');
+    var tw = c.ownerDocument.createTreeWalker(c, 4);
+    var tt = [];
+    var tn;
+    while ((tn = tw.nextNode())) {
+      var pe = tn.parentElement;
+      if (pe && /^(SCRIPT|STYLE|NOSCRIPT)$/.test(pe.tagName)) continue;
+      var s = tn.nodeValue.replace(/\s+/g, ' ').trim();
+      if (/[\w\d]/.test(s)) tt.push(s.replace(/,$/, ''));
+    }
+    return tt.join(' | ');
+  };
+
+  // Liest ein Dokument (die offene Seite, ein iframe oder per fetch geladenes HTML)
+  var lesen = function (doc, url) {
+    var abs = function (h) { try { return new URL(h, url).href.split('#')[0]; } catch (e) { return ''; } };
+    var origin = new URL(url).origin;
     var ld = [];
     var P = function (y) {
       if (!y || typeof y !== 'object') return;
@@ -86,85 +121,229 @@ function lesezeichenQuelle(A) {
         var o = y.offers || {};
         if (Array.isArray(o)) o = o[0] || {};
         if (o.offers) o = [].concat(o.offers)[0] || {};
-        ld.push({ name: y.name, sku: y.sku, gtin: y.gtin || y.gtin13, brand: y.brand && (y.brand.name || y.brand), url: y.url, price: o.price != null ? o.price : o.lowPrice, currency: o.priceCurrency });
+        ld.push({ name: y.name, sku: y.sku, gtin: y.gtin || y.gtin13, brand: y.brand && (y.brand.name || y.brand), url: y.url && abs(y.url), price: o.price != null ? o.price : o.lowPrice, currency: o.priceCurrency });
       }
       if (t === 'ItemList') [].concat(y.itemListElement || []).forEach(function (e) { P(e.item || e); });
     };
-    document.querySelectorAll('script[type="application/ld+json"]').forEach(function (s) { try { P(JSON.parse(s.textContent)); } catch (e) { /* ungueltig */ } });
+    doc.querySelectorAll('script[type="application/ld+json"]').forEach(function (s) { try { P(JSON.parse(s.textContent)); } catch (e) { /* ungueltig */ } });
+    // Eingebettete Produktdaten (Coop: data-pagecontent-json mit Kacheln id/href/title/brand/price/quantity)
+    var Q = function (y, tiefe) {
+      if (!y || typeof y !== 'object' || tiefe > 12) return;
+      if (Array.isArray(y)) { y.forEach(function (e) { Q(e, tiefe + 1); }); return; }
+      if (y.href && y.id && y.price != null && (y.title || y.name)) {
+        ld.push({ name: y.title || y.name, sku: String(y.id), brand: typeof y.brand === 'string' ? y.brand : null, url: abs(y.href), price: y.price, size: y.quantity || y.priceContext || '' });
+        return;
+      }
+      Object.keys(y).forEach(function (k) { Q(y[k], tiefe + 1); });
+    };
+    doc.querySelectorAll('[data-pagecontent-json]').forEach(function (e) { try { Q(JSON.parse(e.getAttribute('data-pagecontent-json')), 0); } catch (x) { /* ungueltig */ } });
     var k = [];
     var g = new Set();
     var l = new Set();
-    document.querySelectorAll('a[href]').forEach(function (a) {
-      var h = a.href.split('#')[0];
-      if (h.indexOf(location.origin) === 0 && /\/(c|k)\/[^/?]+|\/category\/[^?]+|[?&]page=\d+/.test(h)) l.add(h);
+    doc.querySelectorAll('a[href]').forEach(function (a) {
+      var h = abs(a.getAttribute('href'));
+      if (!h) return;
+      if (h.indexOf(origin) === 0 && /\/(c|k)\/[^/?]+|\/category\/[^?]+|[?&]page=\d+/.test(h)) l.add(h);
       if (g.has(h) || !/\/(p|product|produkt)\/[^?]*\d/.test(h)) return;
       var c = a.closest('article,li,[class*="tile"],[class*="product-card"]') || a;
-      var x = (c.innerText || '').replace(/\s*\n\s*/g, ' | ');
-      if (!/\d/.test(x)) {
-        // Kacheln mit content-visibility (Migros) haben ausserhalb des Bildschirms keinen innerText: Textknoten nehmen
-        var tw = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
-        var tt = [];
-        var tn;
-        while ((tn = tw.nextNode())) { var s = tn.nodeValue.replace(/\s+/g, ' ').trim(); if (/[\w\d]/.test(s)) tt.push(s.replace(/,$/, '')); }
-        x = tt.join(' | ');
-      }
-      x = x.slice(0, 500);
+      var x = kachelText(c).slice(0, 500);
       if (!/\d/.test(x)) return;
       g.add(h);
       k.push({ href: h, text: x, label: c.getAttribute('aria-label') || '' });
     });
-    var pt = [].slice.call(document.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]'), 0, 20).map(function (e) { return (e.innerText || '').trim().slice(0, 100); }).filter(Boolean);
-    return { v: 2, id: Math.random().toString(36).slice(2), url: location.href.split('#')[0], titel: document.title, h1: (document.querySelector('h1') || {}).innerText || '',
-      ld: ld.slice(0, 300), k: k.slice(0, 1000), l: Array.from(l).slice(0, 1500), preis_texte: pt };
+    var pt = [].slice.call(doc.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]'), 0, 20).map(function (e) { return (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100); }).filter(Boolean);
+    return { v: 3, id: Math.random().toString(36).slice(2), url: url.split('#')[0], titel: doc.title, h1: ((doc.querySelector('h1') || {}).textContent || '').trim(),
+      ld: ld.slice(0, 600), k: k.slice(0, 1000), l: Array.from(l).slice(0, 1500), preis_texte: pt };
   };
 
-  var senden = function () {
-    var d = lesen();
-    var n = Math.max(d.ld.length, d.k.length);
-    if (!n && !d.l.length) { zeige('Auf dieser Seite wurden keine Produkte gefunden. Bitte warten, bis die Preise sichtbar sind, und nochmals klicken.', [['Schliessen', zu]]); return; }
-    zeige(n + ' Produkte gefunden – werden an die App übertragen …');
-    var fertig = false;
-    var versuche = 0;
-    var h = function (e) {
-      if (e.origin !== O || !e.data || !e.data.riko_antwort || e.data.riko_antwort.id !== d.id) return;
-      fertig = true;
-      window.removeEventListener('message', h);
-      var a = e.data.riko_antwort;
-      if (a.fehler) { zeige('⚠ ' + a.fehler, [['Schliessen', zu]]); return; }
-      var t = '✓ ' + a.anzahl + ' Produkte übernommen (' + a.neu + ' neu).';
-      if (a.sync) t += ' Sync ' + a.sync.fertig + ' von ' + (a.sync.fertig + a.sync.offen) + ' Seiten.';
-      var kn = [];
-      var weiter = null;
-      try { weiter = a.weiter && new URL(a.weiter).host === location.host ? a.weiter : null; } catch (x) { weiter = null; }
-      if (weiter) kn.push(['Nächste Seite →', function () { location.href = weiter; }, true]);
-      else if (a.sync && !a.sync.offen) t += ' Der Sync ist fertig.';
-      kn.push(['Schliessen', zu]);
-      zeige(t, kn);
-    };
-    window.addEventListener('message', h);
-    var post = function () {
-      if (fertig) return;
-      if (++versuche > 80) { window.removeEventListener('message', h); zeige('Die App antwortet nicht. Bist du dort angemeldet? Dann nochmals klicken.', [['Schliessen', zu]]); return; }
-      try { w.postMessage({ riko_import: d }, O); } catch (e) { /* Fenster laedt noch */ }
-      setTimeout(post, 500);
-    };
-    post();
+  // An die App schicken (wiederholt, bis sie antwortet) -> Antwort {anzahl, neu, sync, weiter, lesen, pause} | {fehler}
+  var senden = function (d) {
+    d.max_prio = lauf.maxPrio;
+    return new Promise(function (fertig) {
+      var ok = false;
+      var versuche = 0;
+      var h = function (e) {
+        if (e.origin !== O || !e.data || !e.data.riko_antwort || e.data.riko_antwort.id !== d.id) return;
+        ok = true;
+        window.removeEventListener('message', h);
+        fertig(e.data.riko_antwort);
+      };
+      window.addEventListener('message', h);
+      var post = function () {
+        if (ok) return;
+        if (++versuche > 120 || w.closed) { window.removeEventListener('message', h); fertig({ fehler: w.closed ? 'Das App-Fenster wurde geschlossen.' : 'Die App antwortet nicht. Bist du dort angemeldet?' }); return; }
+        try { w.postMessage({ riko_import: d }, O); } catch (e) { /* Fenster laedt noch */ }
+        setTimeout(post, 500);
+      };
+      post();
+    });
   };
 
-  // Seite durchscrollen, bis keine neuen Links mehr nachladen (hoechstens 15 s)
-  zeige('Seite wird gelesen …');
-  var anzahl = -1;
-  var gleich = 0;
-  var t0 = Date.now();
-  var y0 = window.scrollY;
-  var schritt = function () {
-    var a = document.querySelectorAll('a[href]').length;
-    if (a === anzahl) gleich++; else { gleich = 0; anzahl = a; }
-    if (gleich >= 3 || Date.now() - t0 > 15000) { window.scrollTo(0, y0); senden(); return; }
-    window.scrollBy(0, Math.max(400, window.innerHeight * 0.9));
-    setTimeout(schritt, 600);
+  var Pruefung = function (url) { this.url = url; };
+  var gleicherHost = function (u) { try { return new URL(u).host === location.host; } catch (e) { return false; } };
+
+  // Seite per fetch (Coop: Produkte stehen im HTML)
+  var perFetch = function (url) {
+    return fetch(url, { credentials: 'same-origin' }).then(function (r) {
+      if (r.status === 401 || r.status === 403 || r.status === 429) throw new Pruefung(url);
+      if (r.status === 404 || r.status === 410) return { leer: 'Seite nicht gefunden (HTTP ' + r.status + ')' };
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text().then(function (t) {
+        if (t.length < 30000 && /captcha-delivery\.com\/captcha|geo\.captcha-delivery|cf-challenge|px-captcha/i.test(t)) throw new Pruefung(url);
+        var d = lesen(new DOMParser().parseFromString(t, 'text/html'), r.url || url);
+        d.url = url; // die Seite aus der Warteschlange gilt als erledigt, auch nach einer Umleitung
+        return d;
+      });
+    });
   };
-  schritt();
+
+  // Seite im iframe (Migros: Produkte entstehen erst im Browser)
+  var rahmenZeigen = function (gross) {
+    if (!rahmenBox) {
+      rahmenBox = document.createElement('div');
+      rahmen = document.createElement('iframe');
+      rahmenBox.appendChild(rahmen);
+      box.appendChild(rahmenBox);
+    }
+    rahmenBox.style.cssText = gross ? 'margin-top:10px;width:310px;height:420px;overflow:auto;border:1px solid #ccc;border-radius:8px'
+      : 'margin-top:10px;width:310px;height:207px;overflow:hidden;border:1px solid #ccc;border-radius:8px;position:relative';
+    rahmen.style.cssText = gross ? 'width:100%;height:100%;border:0' : 'width:1200px;height:800px;border:0;transform:scale(.258);transform-origin:0 0;position:absolute;left:0;top:0';
+    box.style.width = '340px';
+  };
+  var perRahmen = function (url) {
+    rahmenZeigen(false);
+    return new Promise(function (fertig, fehler) {
+      var t0 = Date.now();
+      var geladen = false;
+      rahmen.onload = function () { geladen = true; };
+      rahmen.src = url;
+      var anzahl = -1;
+      var gleich = 0;
+      var schritt = function () {
+        if (!lauf.aktiv) { fehler(new Error('gestoppt')); return; }
+        var d = null;
+        try { d = rahmen.contentDocument; void rahmen.contentWindow.location.href; } catch (e) { d = null; }
+        if (geladen && !d) { fehler(new Pruefung(url)); return; }
+        if (d && d.readyState === 'complete' && geladen) {
+          if (d.querySelector('iframe[src*="captcha-delivery"],#px-captcha,#challenge-form')) { fehler(new Pruefung(url)); return; }
+          var a = d.querySelectorAll('a[href]').length;
+          if (a === anzahl && a > 20) gleich++; else { gleich = 0; anzahl = a; }
+          if (gleich >= 3) { var e1 = lesen(d, rahmen.contentWindow.location.href); e1.url = url; fertig(e1); return; }
+          try { rahmen.contentWindow.scrollBy(0, 1500); } catch (e) { /* egal */ }
+        }
+        if (Date.now() - t0 > 30000) {
+          if (d && geladen) { var e1 = lesen(d, rahmen.contentWindow.location.href); e1.url = url; fertig(e1); return; }
+          fehler(new Error('Zeitüberschreitung beim Laden'));
+          return;
+        }
+        setTimeout(schritt, 700);
+      };
+      setTimeout(schritt, 1500);
+    });
+  };
+
+  var PRIOS = [['0', 'Nur Lebensmittel'], ['3', 'Lebensmittel + Haushalt'], ['9', 'Alle Seiten']];
+  var lauf = { aktiv: false, maxPrio: 0, seiten: 0, produkte: 0, neu: 0, start: 0, lesen: 'rahmen', pause: 2, weiter: null };
+  var prioWahl = function () { return ['', function (v) { lauf.maxPrio = +v; }, false, PRIOS, lauf.maxPrio]; };
+
+  var ergebnisText = function (a) {
+    var t = '✓ ' + a.anzahl + ' Produkte übernommen (' + a.neu + ' neu).';
+    if (a.sync) t += '\nSync: ' + a.sync.fertig + ' von ' + (a.sync.fertig + a.sync.offen) + ' Seiten.';
+    return t;
+  };
+  var bereit = function (a, text) {
+    lauf.weiter = a.weiter && gleicherHost(a.weiter) ? a.weiter : null;
+    lauf.lesen = a.lesen === 'fetch' ? 'fetch' : 'rahmen';
+    lauf.pause = Math.max(2, +a.pause || 2);
+    var kn = [];
+    if (lauf.weiter) {
+      kn.push(['▶ Automatisch weiter', starten, true]);
+      kn.push(['Nur nächste Seite', function () { location.href = lauf.weiter; }]);
+      kn.push(prioWahl());
+    } else if (a.sync && a.sync.offen) {
+      text += '\nIm gewählten Bereich ist nichts mehr offen.';
+      kn.push(prioWahl());
+      kn.push(['Neu prüfen', function () { einzeln(); }]);
+    } else if (a.sync) text += '\nDer Sync ist fertig.';
+    kn.push(['Schliessen', zu]);
+    zeige(text, kn, lauf.weiter ? 'Nächste: ' + lauf.weiter : '');
+  };
+
+  var starten = function () {
+    if (!lauf.weiter) return;
+    lauf.aktiv = true;
+    lauf.seiten = 0; lauf.produkte = 0; lauf.neu = 0; lauf.start = Date.now();
+    schleife(lauf.weiter);
+  };
+  var anhalten = function () { lauf.aktiv = false; };
+  var schleife = function (url) {
+    if (!lauf.aktiv) { zeige('Angehalten nach ' + lauf.seiten + ' Seiten (' + lauf.produkte + ' Produkte, ' + lauf.neu + ' neu).', [['▶ Fortsetzen', function () { lauf.aktiv = true; schleife(url); }, true], prioWahl(), ['Schliessen', zu]], 'Nächste: ' + url); return; }
+    var min = Math.round((Date.now() - lauf.start) / 60000);
+    zeige('Automatisch: Seite ' + (lauf.seiten + 1) + ' wird gelesen …\nBisher ' + lauf.seiten + ' Seiten, ' + lauf.produkte + ' Produkte (' + lauf.neu + ' neu), ' + min + ' min.\nDiesen Tab offen und im Vordergrund lassen.', [['⏸ Anhalten', anhalten]], url);
+    var lesenFn = lauf.lesen === 'fetch' ? perFetch : perRahmen;
+    lesenFn(url).then(function (d) {
+      if (d && d.leer) return senden({ v: 3, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: d.leer });
+      return senden(d);
+    }, function (e) {
+      if (e instanceof Pruefung) throw e;
+      if (e && e.message === 'gestoppt') throw e;
+      return senden({ v: 3, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: String(e && e.message || e) });
+    }).then(function (a) {
+      if (a.fehler) { lauf.aktiv = false; zeige('⚠ ' + a.fehler, [['▶ Nochmals versuchen', function () { lauf.aktiv = true; schleife(url); }, true], ['Schliessen', zu]]); return; }
+      lauf.seiten++;
+      lauf.produkte += a.anzahl || 0;
+      lauf.neu += a.neu || 0;
+      lauf.pause = Math.max(2, +a.pause || lauf.pause);
+      var weiter = a.weiter && gleicherHost(a.weiter) ? a.weiter : null;
+      if (weiter === url) { lauf.aktiv = false; zeige('⚠ Die App liefert dieselbe Seite nochmals. Bitte in der App unter Admin › Crawler die Warteschlange prüfen.', [['Schliessen', zu]], url); return; }
+      if (!weiter) {
+        lauf.aktiv = false;
+        if (rahmenBox) { rahmenBox.remove(); rahmenBox = null; }
+        zeige('✓ Fertig: ' + lauf.seiten + ' Seiten, ' + lauf.produkte + ' Produkte (' + lauf.neu + ' neu).' + (a.sync && a.sync.offen ? '\nAusserhalb des gewählten Bereichs sind noch ' + a.sync.offen + ' Seiten offen.' : '\nDer Sync ist fertig.'), [['Schliessen', zu]]);
+        return;
+      }
+      warte(lauf.pause * 1000).then(function () { schleife(weiter); });
+    }).catch(function (e) {
+      if (e instanceof Pruefung) {
+        lauf.aktiv = false;
+        rahmenZeigen(true);
+        rahmen.src = e.url;
+        zeige('Der Laden zeigt eine Sicherheitsprüfung. Bitte im Fenster unten selbst lösen und dann fortsetzen. Der Lauf wartet so lange.', [['▶ Gelöst, fortsetzen', function () { lauf.aktiv = true; rahmenZeigen(false); schleife(e.url); }, true], ['Schliessen', zu]], e.url);
+        return;
+      }
+      if (e && e.message === 'gestoppt') { schleife(url); return; }
+      lauf.aktiv = false;
+      zeige('⚠ ' + (e && e.message || e), [['Schliessen', zu]]);
+    });
+  };
+
+  // Erste Seite: die offene Seite durchscrollen, bis keine neuen Links mehr nachladen (hoechstens 15 s), dann senden
+  var einzeln = function () {
+    zeige('Seite wird gelesen …');
+    var anzahl = -1;
+    var gleich = 0;
+    var t0 = Date.now();
+    var y0 = window.scrollY;
+    var schritt = function () {
+      var a = document.querySelectorAll('a[href]').length;
+      if (a === anzahl) gleich++; else { gleich = 0; anzahl = a; }
+      if (gleich >= 3 || Date.now() - t0 > 15000) {
+        window.scrollTo(0, y0);
+        var d = lesen(document, location.href);
+        var n = Math.max(d.ld.length, d.k.length);
+        zeige(n + ' Produkte gefunden – werden an die App übertragen …');
+        senden(d).then(function (a) {
+          if (a.fehler) { zeige('⚠ ' + a.fehler, [['Schliessen', zu]]); return; }
+          bereit(a, ergebnisText(a));
+        });
+        return;
+      }
+      window.scrollBy(0, Math.max(400, window.innerHeight * 0.9));
+      setTimeout(schritt, 600);
+    };
+    schritt();
+  };
+  einzeln();
 }
 export function lesezeichenUrl() {
   const appUrl = location.origin + location.pathname;
@@ -262,7 +441,7 @@ async function importAusfuehren(daten) {
       <div class="karte tabelle-scroll">${r.produkte.length ? produktTabelle(r.produkte) : '<div class="leer">Keine Produkte auf dieser Seite (nur Kategorie-Links).</div>'}</div>`;
     produktTabelleVerdrahten(app, r.produkte);
     if ($('#imp-weiter')) $('#imp-weiter').onclick = () => window.open(s.weiter, 'riko_shop');
-    return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null };
+    return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null, lesen: s?.lesen || null, pause: s?.pause || null };
   } catch (e) {
     app.innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div><p><a href="#/preise">Zur Preisübersicht</a></p>`;
     return { fehler: e.message };

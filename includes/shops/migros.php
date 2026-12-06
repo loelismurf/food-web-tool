@@ -61,7 +61,7 @@ final class ShopMigros extends ShopModul
 
     public function sync_hinweis(): string
     {
-        return 'Migros baut die Seiten erst im Browser auf. Der Server liest nur die Kategorien aus der Sitemap. Die Produkte mit Preis kommen über das Lesezeichen: Kategorie öffnen, Lesezeichen klicken, «Nächste Seite».';
+        return 'Migros baut die Seiten erst im Browser auf. Der Server liest nur die Kategorien aus der Sitemap. Die Produkte mit Preis kommen über das Lesezeichen: eine Migros-Seite öffnen, Lesezeichen klicken, «Automatisch weiter». Es baut die Kategorien dann nacheinander in einem kleinen Fenster auf.';
     }
 
     /** Migros-Kacheln: «4 Franken 95, | M-Classic | Schweizer Rapsöl | 1 l | 4.95» – Marke separat */

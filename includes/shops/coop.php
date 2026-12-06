@@ -39,26 +39,31 @@ final class ShopCoop extends ShopModul
 
     public function sync_start(): array
     {
-        return [['https://www.coop.ch/de/', 'liste']];
+        return [['https://www.coop.ch/de/lebensmittel/c/supermarket', 'liste'], ['https://www.coop.ch/de/', 'liste']];
     }
 
     public function sync_url_erlaubt(string $url): bool
     {
         $pfad = (string) parse_url($url, PHP_URL_PATH);
-        return $this->erkennt($url) && (bool) preg_match('#^/de(/|$)#', $pfad) && !preg_match('#/(search|suche)#', $url);
+        return $this->erkennt($url) && (bool) preg_match('#^/de(/|$)#', $pfad) && !preg_match('#/(search|suche)#', $url)
+            && !preg_match('#/(mein-coop|weinwissen|winefinder|mondovino-club|meine-weine)/#', $pfad);
     }
 
-    /** Lebensmittel zuerst, Haushalt danach */
+    /** Lebensmittel zuerst, Haushalt/Verbrauchsmaterial danach, der Rest (Wein, Kosmetik, Tierwelt ...) am Schluss */
     public function sync_prioritaet(string $url): int
     {
-        if (str_contains($url, '/lebensmittel/')) { return 0; }
-        if (preg_match('#/(haushalt|reinigung|getraenke|wein)#', $url)) { return 3; }
-        return 6;
+        $pfad = (string) parse_url($url, PHP_URL_PATH);
+        if (str_contains($pfad, '/lebensmittel/')) { return 0; }
+        if (preg_match('#/haushalt-tier/(c/|haushalt-kueche|reinigung-putzen|waschen-textilpflege|toiletten-haushaltpapier|buero-papeterie|elektroartikel-batterien)#', $pfad)) { return 3; }
+        return 8;
     }
+
+    /** Die Kategorieseiten enthalten die Produkte samt Preis im HTML (data-pagecontent-json) */
+    public function browser_lesen(): string { return 'fetch'; }
 
     public function sync_hinweis(): string
     {
-        return 'Coop schützt alle Seiten mit DataDome (auch Sitemap und robots.txt). Der Sync läuft darum ganz im eigenen Browser: Seite öffnen, Lesezeichen klicken, «Nächste Seite». Jede Seite meldet ihre Kategorie-Links.';
+        return 'Coop schützt alle Seiten mit DataDome (auch Sitemap und robots.txt). Der Sync läuft darum im eigenen Browser: eine Coop-Seite öffnen, Lesezeichen klicken, «Automatisch weiter». Das Lesezeichen lädt die Kategorien dann selbst nacheinander und findet dabei neue Kategorien.';
     }
 }
 

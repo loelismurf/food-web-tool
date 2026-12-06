@@ -116,6 +116,9 @@ abstract class ShopModul
     /** Reihenfolge in der Warteschlange: 0 = zuerst (Lebensmittel), 5 = normal, 9 = zuletzt */
     public function sync_prioritaet(string $url): int { return 5; }
 
+    /** Browser-Sync, Modus «Automatisch» im Lesezeichen: 'fetch' (Produkte stehen im HTML) oder 'rahmen' (Seite im iframe aufbauen) */
+    public function browser_lesen(): string { return 'rahmen'; }
+
     /** Kurzer Hinweis fuer den Admin-Bereich */
     public function sync_hinweis(): string { return ''; }
 
@@ -224,7 +227,7 @@ abstract class ShopModul
                 'name' => $ld['name'] ?? null, 'sku' => $ld['sku'] ?? null, 'gtin' => $ld['gtin'] ?? null,
                 'brand' => $ld['brand'] ?? null, 'url' => $ld['url'] ?? null,
                 'offers' => ['price' => $ld['price'] ?? null, 'priceCurrency' => $ld['currency'] ?? 'CHF'],
-            ], $url, implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? []))));
+            ], $url, is_string($ld['size'] ?? null) && $ld['size'] !== '' ? $ld['size'] : implode(' | ', array_map('strval', (array) ($d['preis_texte'] ?? []))));
             if ($p) { $produkte[$p['nummer']] = $p; }
         }
         // Produktseite ohne JSON-LD: Titel + Preistext der Seite

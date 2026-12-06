@@ -421,26 +421,34 @@ function sync_url_ueberspringen(int $urlId): void
  * Browser-Import waehrend eines Browser-Syncs: Seite als erledigt markieren, gefundene Kategorie-Links
  * in die Warteschlange, naechste offene Seite liefern. -> null (kein Browser-Sync) | {id, fertig, offen, weiter}
  */
-function sync_browser_seite(ShopModul $m, string $url, array $links, int $anzahl, int $neu, int $mitPreis): ?array
+/**
+ * Eine Seite des Browser-Syncs ist gelesen (Lesezeichen). $maxPrio: nur Seiten bis zu dieser Prioritaet vorschlagen
+ * (0 = Lebensmittel). $fehler: die Seite liess sich im Browser nicht lesen.
+ * -> {id, status, fertig, offen, weiter, lesen: fetch|rahmen, pause} | null (kein Browser-Sync)
+ */
+function sync_browser_seite(ShopModul $m, string $url, array $links, int $anzahl, int $neu, int $mitPreis, int $maxPrio = 9, ?string $fehler = null): ?array
 {
     $s = sync_laufend($m->code());
     if (!$s || $s['modus'] !== 'browser') { return null; }
     $id = (int) $s['id'];
     $url = sync_url_normal($url);
     $hash = sha1($url);
-    db_transaktion(static function () use ($id, $m, $url, $hash, $links, $anzahl, $neu, $mitPreis) {
-        if (!db_exec("UPDATE shop_sync_urls SET status = ?, produkte = ?, erledigt_at = ? WHERE sync_id = ? AND url_hash = ?", [$anzahl ? 'ok' : 'leer', $anzahl, jetzt(), $id, $hash])) {
-            db_exec('INSERT IGNORE INTO shop_sync_urls (sync_id, url, url_hash, art, status, produkte, erledigt_at) VALUES (?,?,?,?,?,?,?)',
-                [$id, mb_substr($url, 0, 1000), $hash, 'liste', $anzahl ? 'ok' : 'leer', $anzahl, jetzt()]);
+    $status = $fehler !== null ? 'fehler' : ($anzahl ? 'ok' : 'leer');
+    $meldung = $fehler !== null ? mb_substr($fehler, 0, 250) : null;
+    db_transaktion(static function () use ($id, $m, $url, $hash, $links, $anzahl, $neu, $mitPreis, $status, $meldung, $fehler) {
+        if (!db_exec("UPDATE shop_sync_urls SET status = ?, produkte = ?, meldung = ?, erledigt_at = ? WHERE sync_id = ? AND url_hash = ?", [$status, $anzahl, $meldung, jetzt(), $id, $hash])) {
+            db_exec('INSERT IGNORE INTO shop_sync_urls (sync_id, url, url_hash, art, prio, status, produkte, meldung, erledigt_at) VALUES (?,?,?,?,?,?,?,?,?)',
+                [$id, mb_substr($url, 0, 1000), $hash, 'liste', $m->sync_prioritaet($url), $status, $anzahl, $meldung, jetzt()]);
         }
         foreach (array_slice($links, 0, 2000) as $l) {
             if (is_string($l) && $m->ist_liste($l) && $m->sync_url_erlaubt($l)) { sync_url_merken($id, $l, 'liste', $m->sync_prioritaet($l)); }
         }
-        db_exec('UPDATE shop_syncs SET seiten_fertig = seiten_fertig + 1, produkte_neu = produkte_neu + ?, produkte_preis = produkte_preis + ?, schritt_at = ? WHERE id = ?',
-            [$neu, $mitPreis, jetzt(), $id]);
+        db_exec('UPDATE shop_syncs SET seiten_fertig = seiten_fertig + ?, seiten_fehler = seiten_fehler + ?, produkte_neu = produkte_neu + ?, produkte_preis = produkte_preis + ?, schritt_at = ? WHERE id = ?',
+            [$fehler === null ? 1 : 0, $fehler === null ? 0 : 1, $neu, $mitPreis, jetzt(), $id]);
     });
     $status = sync_abschliessen_wenn_fertig($id);
-    $weiter = db_eins("SELECT id, url FROM shop_sync_urls WHERE sync_id = ? AND status = 'offen' AND art = 'liste' ORDER BY prio, id LIMIT 1", [$id]);
+    $weiter = db_eins("SELECT id, url FROM shop_sync_urls WHERE sync_id = ? AND status = 'offen' AND art = 'liste' AND prio <= ? ORDER BY prio, id LIMIT 1", [$id, max(0, min(9, $maxPrio))]);
     $z = db_eins("SELECT SUM(status <> 'offen') AS fertig, SUM(status = 'offen') AS offen FROM shop_sync_urls WHERE sync_id = ?", [$id]);
-    return ['id' => $id, 'status' => $status, 'fertig' => (int) $z['fertig'], 'offen' => (int) $z['offen'], 'weiter' => $weiter['url'] ?? null];
+    return ['id' => $id, 'status' => $status, 'fertig' => (int) $z['fertig'], 'offen' => (int) $z['offen'], 'weiter' => $weiter['url'] ?? null,
+        'lesen' => $m->browser_lesen(), 'pause' => max(2.0, (float) shop_einstellung($m->code())['pause'])];
 }

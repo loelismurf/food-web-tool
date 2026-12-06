@@ -45,7 +45,7 @@ Pro Laden: Zahlen, tägliche Preise an/aus, Preise jetzt aktualisieren, Kategori
 
 **Full Sync** liest alle Produkte eines Ladens ein. Er läuft in Etappen (keine Hintergrundprozesse auf netcup): solange die Admin-Seite offen ist und bei jedem Cronjob. Die Warteschlange steht in der Datenbank. Man kann pausieren, fortsetzen, abbrechen und einzelne Seiten überspringen. `SYNC_MAX_SEITEN` (Standard 5000) begrenzt die Seiten pro Sync.
 - **Server-Sync (Aldi)**: Produkt-Sitemap plus alle Kategorieseiten mit Seitenumbruch. Am Schluss werden die Kategorien in die tägliche Aktualisierung aufgenommen.
-- **Browser-Sync (Migros, Coop)**: Der Server holt nur die Liste der Kategorien (Migros: Sitemap; Coop: ab Startseite, neue Kategorien meldet das Lesezeichen). Man öffnet die Seiten im eigenen Browser und klickt das Lesezeichen; «Nächste Seite →» führt durch die Warteschlange. Lebensmittel kommen zuerst.
+- **Browser-Sync (Migros, Coop)**: Der Server holt nur die Liste der Kategorien (Migros: Sitemap; Coop: ab Startseite, neue Kategorien meldet das Lesezeichen). Man öffnet eine Seite des Ladens im eigenen Browser, klickt das Lesezeichen und dann **«▶ Automatisch weiter»**: Das Lesezeichen arbeitet die Warteschlange selbst ab (Coop lädt die Seiten direkt, Migros baut sie in einem kleinen Fenster auf), wahlweise nur Lebensmittel, mit Haushalt oder alles, mit fester Pause zwischen den Seiten. Den Tab dabei offen und im Vordergrund lassen. Zeigt der Laden eine Sicherheitsprüfung, hält der Lauf an, bis man sie selbst gelöst hat. «Nur nächste Seite» geht weiterhin von Hand.
 
 ### Grenzen der Läden
 Die Abfrage meldet sich ehrlich als `riko-menu/1.0` an, hält sich an die robots.txt und umgeht keinen Bot-Schutz.

@@ -109,7 +109,7 @@ function shopKarteRendern(s) {
 function browserWarteschlange(s) {
   const n = s.naechste;
   return `<div class="browser-sync">
-    <p class="unter" style="margin:8px 0">So geht's: Seite öffnen, warten bis die Preise sichtbar sind, Lesezeichen anklicken. Danach führt «Nächste Seite →» durch die Warteschlange. Neue Kategorie-Links landen automatisch hier.</p>
+    <p class="unter" style="margin:8px 0">So geht's: Lesezeichen in die Leiste ziehen, eine Seite des Ladens öffnen (z.B. «Erste offene Seite»), Lesezeichen anklicken, dann <b>«▶ Automatisch weiter»</b>. Das Lesezeichen arbeitet die Warteschlange im eigenen Browser ab (Bereich wählbar: nur Lebensmittel, mit Haushalt, alles), mit fester Pause zwischen den Seiten. Den Tab offen und im Vordergrund lassen; das App-Fenster muss angemeldet bleiben. Zeigt der Laden eine Sicherheitsprüfung, hält der Lauf an, bis du sie selbst gelöst hast.</p>
     <div class="zeile-flex" style="margin-bottom:8px">${lesezeichenKnopf()}${n.length ? `<button class="btn klein primaer" data-oeffnen="${esc(n[0].url)}">Erste offene Seite öffnen →</button>` : ''}<span class="unter">${s.zaehler.browser_offen} offen</span></div>
     ${n.length ? `<div class="warteschlange">${n.slice(0, 12).map((u) => `<div class="liste-zeile zeile-flex"><span style="flex:1;min-width:0">${esc(u.name)} <span class="unter klein-text">${esc(u.url.replace(/^https:\/\/[^/]+/, ''))}</span></span>
       <button class="btn klein" data-oeffnen="${esc(u.url)}">Öffnen</button><button class="mini" data-skip="${u.id}" title="Überspringen">⤼</button></div>`).join('')}</div>` : ''}

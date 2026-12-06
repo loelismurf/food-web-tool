@@ -436,7 +436,8 @@ function browser_import(array $d, ?int $artikelId = null): array
     if ($artikelId && count($ids) === 1) { zuordnung_setzen($artikelId, $ids[0], 'manuell'); }
     $links = array_values(array_filter((array) ($d['l'] ?? []), 'is_string'));
     $mitPreis = count(array_filter($produkte, static fn ($p) => $p['preis'] !== null));
-    $sync = sync_browser_seite($m, $url, $links, count($produkte), $neu, $mitPreis);
+    $fehler = isset($d['fehler']) && is_string($d['fehler']) && $d['fehler'] !== '' ? $d['fehler'] : null;
+    $sync = sync_browser_seite($m, $url, $links, count($produkte), $neu, $mitPreis, (int) ($d['max_prio'] ?? 9), $fehler);
     $zugeordnet = $produkte ? auto_zuordnen() : 0;
     return [
         'shop' => $m->info(),
