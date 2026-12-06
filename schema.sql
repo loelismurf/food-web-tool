@@ -286,6 +286,18 @@ CREATE TABLE IF NOT EXISTS shop_preise (
     CONSTRAINT fk_spr_produkt FOREIGN KEY (produkt_id) REFERENCES shop_produkte(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Preise pro Region (Migros-Genossenschaften) ausser der Standard-Region (deren Preis steht in shop_produkte).
+-- Region eines Plans: plaene.migros_region ?? organisationen.migros_region ?? Standard des Moduls
+-- (MIGROS_GENOSSENSCHAFT, gmaa). Ohne Zeile ist das Produkt in der Region nicht erhaeltlich.
+CREATE TABLE IF NOT EXISTS shop_preise_region (
+    produkt_id      INT UNSIGNED NOT NULL,
+    region          VARCHAR(10) NOT NULL,
+    preis           DECIMAL(10,2) NOT NULL,
+    preis_at        DATETIME NOT NULL,
+    PRIMARY KEY (produkt_id, region),
+    CONSTRAINT fk_spreg_produkt FOREIGN KEY (produkt_id) REFERENCES shop_produkte(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Listen-/Kategorieseiten, die der Crawler taeglich liest (liefern viele Produkte auf einmal)
 CREATE TABLE IF NOT EXISTS shop_listen (
     id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

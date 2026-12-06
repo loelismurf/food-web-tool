@@ -324,7 +324,7 @@ function sync_ergebnis_ablegen(int $syncId, ShopModul $m, array $r): array
         foreach ($r['produkte'] ?? [] as $p) {
             if (!db_wert('SELECT 1 FROM shop_produkte WHERE shop = ? AND nummer = ?', [$m->code(), $p['nummer']])) { $neu++; }
             produkt_ablegen($m->code(), $p, 'crawler');
-            if ($p['preis'] !== null) { $mitPreis++; }
+            if ($p['preis'] !== null || !empty($p['region_preise'])) { $mitPreis++; }
         }
         foreach ($r['urls'] ?? [] as [$url, $art]) { sync_url_merken($syncId, $url, $art, $art === 'sitemap' ? 0 : $m->sync_prioritaet($url)); }
         return [$neu, $mitPreis];

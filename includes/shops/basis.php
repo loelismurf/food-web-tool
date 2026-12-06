@@ -15,6 +15,8 @@
  *
  * Ein Produkt ist ein Array:
  *  ['nummer', 'name', 'marke', 'url', 'packung_menge', 'packung_einheit' (g|ml|Stk), 'preis', 'gtin', 'kategorie']
+ * Laeden mit Regionen (regionen()) duerfen zusaetzlich 'region_preise' liefern ([region => preis] fuer die
+ * Regionen ausser der Standard-Region); 'preis' ist der Preis der Standard-Region (null = dort nicht erhaeltlich).
  */
 
 declare(strict_types=1);
@@ -57,6 +59,12 @@ abstract class ShopModul
 
     /** Mindestpause zwischen zwei Abrufen in Sekunden (Crawl-delay der robots.txt); gilt auch bei kleinerer Einstellung */
     public function crawl_delay(): float { return 0.0; }
+
+    /** Regionen mit eigenen Preisen (z.B. Migros-Genossenschaften): [code => Name]. Leer = ein Preis fuer alle. */
+    public function regionen(): array { return []; }
+
+    /** Region fuer Plaene und Vereine ohne eigene Wahl (ihr Preis steht in shop_produkte.preis) */
+    public function standard_region(): ?string { return null; }
 
     /** Gehoert die URL zu diesem Laden? */
     public function erkennt(string $url): bool
@@ -353,7 +361,8 @@ abstract class ShopModul
     public function info(): array
     {
         return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen(),
-            'sync_modus' => $this->sync_modus(), 'sync_hinweis' => $this->sync_hinweis(), 'zugang_felder' => $this->zugang_felder(), 'sammler' => $this->hat_sammler()];
+            'sync_modus' => $this->sync_modus(), 'sync_hinweis' => $this->sync_hinweis(), 'zugang_felder' => $this->zugang_felder(), 'sammler' => $this->hat_sammler(),
+            'regionen' => (object) $this->regionen(), 'standard_region' => $this->standard_region()];
     }
 }
 

@@ -11,6 +11,8 @@
  *
  * Laden-Wahl: ein fester Laden (coop|migros|aldi|eigen) oder null = guenstigstes zugeordnetes Produkt.
  * Innerhalb eines Ladens gilt ein «bevorzugtes» Produkt vor dem guenstigsten.
+ * Migros-Produkte kosten in der Region des Plans (plan_migros_region: Plan ?? Verein ?? Standard): Standard-Region
+ * = shop_produkte.preis, jede andere = shop_preise_region. Ohne Preis dort gelten sie als nicht erhaeltlich.
  */
 
 declare(strict_types=1);
@@ -54,16 +56,32 @@ function produkt_packung(array $p): array
     return [1.0, 'Stk', false];
 }
 
-/** Produkte pro Artikel (zugeordnet, mit Preis): [artikel_id => [produkt + bevorzugt]] */
-function kosten_produkte(array $artikelIds): array
+/**
+ * Produkte pro Artikel (zugeordnet, mit Preis): [artikel_id => [produkt + bevorzugt]].
+ * $region: Migros-Region (null = Standard); Migros-Produkte bekommen den Preis dieser Region.
+ */
+function kosten_produkte(array $artikelIds, ?string $region = null): array
 {
     if (!$artikelIds) { return []; }
+    $std = (string) shop_modul('migros')->standard_region();
+    $anders = $region !== null && $region !== $std ? 1 : 0; // 1 = Migros-Preise aus shop_preise_region
     $erg = [];
-    foreach (db_alle("SELECT ap.artikel_id, ap.bevorzugt, p.* FROM artikel_produkte ap JOIN shop_produkte p ON p.id = ap.produkt_id
-                      WHERE ap.art <> 'abgelehnt' AND p.preis IS NOT NULL AND ap.artikel_id IN (" . db_in($artikelIds) . ')', array_values($artikelIds)) as $z) {
+    foreach (db_alle("SELECT ap.artikel_id, ap.bevorzugt, p.*, rp.preis AS region_preis, rp.preis_at AS region_preis_at
+                      FROM artikel_produkte ap JOIN shop_produkte p ON p.id = ap.produkt_id
+                      LEFT JOIN shop_preise_region rp ON rp.produkt_id = p.id AND rp.region = ?
+                      WHERE ap.art <> 'abgelehnt' AND IF(p.shop = 'migros' AND ? = 1, rp.preis, p.preis) IS NOT NULL
+                        AND ap.artikel_id IN (" . db_in($artikelIds) . ')',
+                     array_merge([$region ?? $std, $anders], array_values($artikelIds))) as $z) {
+        if ($anders && $z['shop'] === 'migros') { $z['preis'] = $z['region_preis']; $z['preis_at'] = $z['region_preis_at']; }
         $erg[(int) $z['artikel_id']][] = produkt_zeile($z) + ['bevorzugt' => (bool) $z['bevorzugt']];
     }
     return $erg;
+}
+
+/** Region fuer die Anzeige: {code, name} */
+function region_info(string $region): array
+{
+    return ['code' => $region, 'name' => shop_modul('migros')->regionen()[$region] ?? $region];
 }
 
 /**
@@ -155,9 +173,10 @@ function plan_kosten(int $planId, array $user, ?string $laden): array
 {
     $laden = laden_pruefen($laden);
     $daten = plan_laden($planId, $user);
+    $region = plan_migros_region(plan_pruefen($planId, $user, 'lesen'));
     $zeilen = plan_mengenzeilen($daten);
     $aids = array_values(array_unique(array_column($zeilen, 'artikel_id')));
-    $produkte = kosten_produkte($aids);
+    $produkte = kosten_produkte($aids, $region);
     $gProStk = artikel_umrechnungen($aids);
 
     $proMahlzeit = [];
@@ -233,6 +252,7 @@ function plan_kosten(int $planId, array $user, ?string $laden): array
     usort($fehlend, static fn ($a, $b) => $b['anzahl'] <=> $a['anzahl']);
     return [
         'laden' => $laden,
+        'region' => region_info($region),
         'gesamt' => [
             'kosten' => round($gesamt, 2),
             'hochrechnung' => round($hoch, 2),
@@ -261,12 +281,13 @@ function bestellliste(int $planId, array $user, string $laden, int $von, int $bi
     $laden = laden_pruefen($laden);
     if ($laden === null) { throw new AppFehler('Bitte einen Laden wählen'); }
     $daten = plan_laden($planId, $user);
+    $region = plan_migros_region(plan_pruefen($planId, $user, 'lesen'));
     $max = $daten['plan']['tage_anzahl'] - 1;
     $von = max(0, min($max, $von));
     $bis = max($von, min($max, $bis));
     $zeilen = array_values(array_filter(plan_mengenzeilen($daten), static fn ($z) => $z['tag'] >= $von && $z['tag'] <= $bis));
     $aids = array_values(array_unique(array_column($zeilen, 'artikel_id')));
-    $produkte = kosten_produkte($aids);
+    $produkte = kosten_produkte($aids, $region);
     $gProStk = artikel_umrechnungen($aids);
 
     // Pro Artikel: Summe in der Packungseinheit des gewaehlten Produkts
@@ -322,6 +343,7 @@ function bestellliste(int $planId, array $user, string $laden, int $von, int $bi
     return [
         'plan' => $daten['plan'],
         'laden' => shop_modul($laden)->info(),
+        'region' => region_info($region),
         'von' => $von, 'bis' => $bis,
         'von_datum' => datum_plus($daten['plan']['start_datum'], $von), 'bis_datum' => datum_plus($daten['plan']['start_datum'], $bis),
         'positionen' => $positionen,

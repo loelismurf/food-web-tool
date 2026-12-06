@@ -27,7 +27,7 @@ export async function kostenRendern(P, kannPlanen) {
     <div class="zeile-flex" style="margin-bottom:14px">
       <label class="unter">Preise von</label>
       <select class="eingabe" id="k-laden" style="width:auto">${ladenWahl(shops, laden, true)}</select>
-      <span class="unter">${k.preisstand ? 'Preisstand ' + esc(zeit(k.preisstand)) : 'Noch keine Preise gespeichert'} · <a href="#/preise">Preise verwalten</a></span>
+      <span class="unter">${k.preisstand ? 'Preisstand ' + esc(zeit(k.preisstand)) : 'Noch keine Preise gespeichert'} · Migros-Region ${esc(k.region.name)} (<a href="#/plan/${plan.id}/einstellungen">ändern</a>) · <a href="#/preise">Preise verwalten</a></span>
     </div>
     <div class="kpi-raster">
       <div class="karte kpi-karte"><div class="t">Kosten geplant</div><div class="w">CHF ${chf(g.kosten)}</div><div class="unter">${g.zeilen_mit_preis} von ${g.zeilen} Mengen mit Preis</div></div>
@@ -95,7 +95,7 @@ export async function bestelllisteRendern(P) {
       <a class="btn" href="api/kosten.php?aktion=bestellliste&format=csv&${qs}">⬇ CSV</a>
       <button class="btn" id="bl-druck">Drucken</button>
     </div>
-    <div class="druck-kopf"><h2>Bestellliste ${esc(b.laden.name)} – ${esc(plan.name)}</h2><div>${esc(datum(b.von_datum))} – ${esc(datum(b.bis_datum))}</div></div>
+    <div class="druck-kopf"><h2>Bestellliste ${esc(b.laden.name)}${b.laden.code === 'migros' ? ' (' + esc(b.region.name) + ')' : ''} – ${esc(plan.name)}</h2><div>${esc(datum(b.von_datum))} – ${esc(datum(b.bis_datum))}</div></div>
     <div class="karte tabelle-scroll"><table class="admin-tabelle bestell-tabelle">
       <thead><tr><th></th><th>Artikel</th><th class="r">Bedarf</th><th>Produkt bei ${esc(b.laden.name)}</th><th class="r">Anzahl</th><th class="r">à CHF</th><th class="r">Total CHF</th></tr></thead>
       ${Object.entries(gruppen).map(([abt, liste]) => `<tbody><tr class="abt-zeile"><td colspan="7">${esc(abt)}</td></tr>${liste.map((p) => `<tr>

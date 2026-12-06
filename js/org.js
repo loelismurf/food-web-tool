@@ -20,6 +20,7 @@ export async function zeigeOrg(id, neuLaden) {
   const [d, shops] = await Promise.all([api(`api/org.php?aktion=laden&id=${id}`), shopsLaden()]);
   const admin = d.rolle === 'admin';
   const o = d.org;
+  const migros = shops.find((s) => s.code === 'migros') || {};
   const ich = S.me.user.id;
   app.innerHTML = `
     <div class="b-kopf">
@@ -34,6 +35,10 @@ export async function zeigeOrg(id, neuLaden) {
         <div class="feld"><label>Standardladen für neue Pläne</label><select class="eingabe" id="o-laden"><option value="">Günstigster Laden</option>
           ${shops.map((s) => `<option value="${esc(s.code)}" ${o.laden === s.code ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
           <div class="hilfe">Gilt für Kosten und Bestellliste; jeder Plan kann es in seinen Einstellungen ändern.</div></div>
+        <div class="feld"><label>Migros-Region (Genossenschaft)</label><select class="eingabe" id="o-region">
+          <option value="">Standard: ${esc(migros.regionen?.[migros.standard_region] || migros.standard_region || '')}</option>
+          ${Object.entries(migros.regionen || {}).map(([c, n]) => `<option value="${esc(c)}" ${o.migros_region === c ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+          <div class="hilfe">Sortiment und regionale Preise der Migros für alle Pläne des Vereins; ein Plan kann eine eigene Region wählen.</div></div>
       </div>
       <div class="zeile-flex"><button class="btn primaer" id="o-speichern">Speichern</button><span class="spacer"></span>
         ${istAdmin() ? '<button class="btn gefahr" id="o-loeschen">Organisation löschen</button>' : ''}</div>
@@ -56,7 +61,7 @@ export async function zeigeOrg(id, neuLaden) {
   if (!admin) return;
 
   $('#o-speichern').onclick = async () => {
-    try { await api(`api/org.php?aktion=speichern&id=${id}`, { body: { name: $('#o-name').value, laden: $('#o-laden').value } }); toast('Gespeichert', 'ok'); nachher(); }
+    try { await api(`api/org.php?aktion=speichern&id=${id}`, { body: { name: $('#o-name').value, laden: $('#o-laden').value, migros_region: $('#o-region').value } }); toast('Gespeichert', 'ok'); nachher(); }
     catch (e) { toast(e.message, 'fehler'); }
   };
   if ($('#o-loeschen')) {

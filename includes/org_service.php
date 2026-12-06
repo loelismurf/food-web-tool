@@ -35,7 +35,7 @@ function org_pruefen(int $orgId, array $user, string $recht = 'mitglied'): array
 /** Organisationen der Person (Systemadmins: alle) -> [{id, name, rolle, mitglied}] */
 function orgs_fuer_user(array $user): array
 {
-    $sql = 'SELECT o.id, o.name, o.laden, om.rolle FROM organisationen o LEFT JOIN org_mitglieder om ON om.org_id = o.id AND om.user_id = ?'
+    $sql = 'SELECT o.id, o.name, o.laden, o.migros_region, om.rolle FROM organisationen o LEFT JOIN org_mitglieder om ON om.org_id = o.id AND om.user_id = ?'
         . (ist_admin($user) ? '' : ' WHERE om.user_id IS NOT NULL') . ' ORDER BY o.name, o.id';
     return array_map(static fn ($o) => ['id' => (int) $o['id'], 'name' => $o['name'], 'laden' => $o['laden'],
         'rolle' => ist_admin($user) ? 'admin' : $o['rolle'], 'mitglied' => $o['rolle'] !== null], db_alle($sql, [$user['id']]));
@@ -65,7 +65,7 @@ function org_laden(int $orgId, array $user): array
     $org = org_pruefen($orgId, $user);
     $admin = $org['rolle'] === 'admin';
     return [
-        'org' => ['id' => $org['id'], 'name' => $org['name'], 'laden' => $org['laden'], 'created_at' => $org['created_at']],
+        'org' => ['id' => $org['id'], 'name' => $org['name'], 'laden' => $org['laden'], 'migros_region' => $org['migros_region'] ?? null, 'created_at' => $org['created_at']],
         'rolle' => $org['rolle'],
         'mitglieder' => $admin ? org_mitglieder_liste($orgId) : array_map(static fn ($m) => array_intersect_key($m, array_flip(['user_id', 'name', 'username', 'rolle'])), org_mitglieder_liste($orgId)),
         'plaene' => array_map(static fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name'], 'start_datum' => $p['start_datum'], 'end_datum' => $p['end_datum']],
@@ -80,6 +80,11 @@ function org_speichern(array $org, array $user, array $d): void
     $laden = ($d['laden'] ?? '') === '' ? null : (string) $d['laden'];
     if ($laden !== null) { shop_modul($laden); }
     db_exec('UPDATE organisationen SET name = ?, laden = ? WHERE id = ?', [$name, $laden, $org['id']]);
+    if (array_key_exists('migros_region', $d)) {
+        $region = migros_region_pruefen($d['migros_region']);
+        db_exec('UPDATE organisationen SET migros_region = ? WHERE id = ?', [$region, $org['id']]);
+        if ($region !== null) { migros_region_vormerken($region); }
+    }
     verlauf(null, $user['id'], 'org_gespeichert', ['org' => $org['id'], 'name' => $name]);
 }
 

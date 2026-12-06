@@ -617,6 +617,15 @@ function mahlzeitDialog(m, tag, typId) {
 }
 
 // ======================================================================= Einstellungen
+/** Auswahl der Migros-Genossenschaft; leer = wie der Verein */
+function regionFeld(m, dis) {
+  const regionen = Object.entries(m.regionen || {});
+  return `<div class="feld"><label>Migros-Region (Genossenschaft)</label>
+    <select class="eingabe" id="e-region" ${dis}><option value="">Wie Verein: ${esc(m.regionen[m.verein] || m.verein)}</option>
+      ${regionen.map(([c, n]) => `<option value="${esc(c)}" ${m.region === c ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+    <div class="hilfe">Bestimmt Sortiment und regionale Preise der Migros (Gemüse, Brot …) in Kosten und Bestellliste. Eine neue Region liest der Crawler beim nächsten Lauf mit.</div></div>`;
+}
+
 function einstellungenRendern() {
   const ziel = $('#plan-inhalt');
   const p = P.daten.plan;
@@ -639,6 +648,7 @@ function einstellungenRendern() {
           <label class="check"><input type="radio" name="e-mv" value="0"> auf ihrem Kalenderdatum lassen</label>
         </div>
         <div class="feld"><label>Beschreibung</label><textarea class="eingabe" id="e-beschr" rows="3" ${dis}>${esc(p.beschreibung || '')}</textarea></div>
+        ${regionFeld(P.daten.migros, dis)}
         ${v ? '<button class="btn primaer" id="e-plan-btn">Speichern</button>' : ''}
       </section>
 
@@ -692,6 +702,7 @@ function einstellungenRendern() {
       const daten = {
         name: $('#e-name').value, start_datum: $('#e-start').value, end_datum: $('#e-ende').value,
         beschreibung: $('#e-beschr').value, mitverschieben: ($('input[name=e-mv]:checked')?.value ?? '1') === '1',
+        migros_region: $('#e-region').value,
       };
       spinnerBtn(btn, true);
       try {

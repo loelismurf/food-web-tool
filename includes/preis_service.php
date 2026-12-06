@@ -33,6 +33,45 @@ function shop_modul(string $code): ShopModul
     return $m;
 }
 
+// ------------------------------------------------------------------ Regionen (Migros-Genossenschaften)
+/** Gueltige Region fuer Vereine/Plaene oder null (leer = erben). Wirft AppFehler bei unbekanntem Code. */
+function migros_region_pruefen($wert): ?string
+{
+    $wert = is_string($wert) ? strtolower(trim($wert)) : '';
+    if ($wert === '') { return null; }
+    if (!array_key_exists($wert, shop_modul('migros')->regionen())) { throw new AppFehler('Unbekannte Migros-Region «' . mb_substr($wert, 0, 20) . '»'); }
+    return $wert;
+}
+
+/** Regionen, die Vereine oder Plaene gewaehlt haben (der Crawler liest sie zusaetzlich zur Standard-Region) */
+function migros_regionen_in_gebrauch(): array
+{
+    $r = array_column(db_alle('SELECT migros_region AS r FROM organisationen WHERE migros_region IS NOT NULL
+                               UNION SELECT migros_region FROM plaene WHERE migros_region IS NOT NULL'), 'r');
+    sort($r);
+    return $r;
+}
+
+/**
+ * Neu gewaehlte Region: Gibt es noch keine Preise dafuer, werden die Migros-Listen sofort faellig,
+ * damit der naechste Lauf (Cron) die Region mitliest und nicht erst nach 20 h.
+ */
+function migros_region_vormerken(string $region): void
+{
+    if ($region === shop_modul('migros')->standard_region()) { return; }
+    if (db_wert('SELECT 1 FROM shop_preise_region WHERE region = ? LIMIT 1', [$region])) { return; }
+    db_exec("UPDATE shop_listen SET geprueft_at = NULL WHERE shop = 'migros' AND aktiv = 1");
+}
+
+/** Region eines Plans: Plan ?? Verein ?? Standard */
+function plan_migros_region(array $plan): string
+{
+    $r = $plan['migros_region'] ?? null;
+    if (!$r && !empty($plan['org_id'])) { $r = db_wert('SELECT migros_region FROM organisationen WHERE id = ?', [$plan['org_id']]); }
+    $regionen = shop_modul('migros')->regionen();
+    return $r && isset($regionen[$r]) ? $r : (string) shop_modul('migros')->standard_region();
+}
+
 function shop_fuer_url(string $url): ?ShopModul
 {
     foreach (shop_module() as $m) {
@@ -136,6 +175,8 @@ function produkte_suchen(string $q, ?string $shop = null, int $limit = 50, bool 
 /**
  * Produkt einfuegen oder aktualisieren (Schluessel shop+nummer). Leere Felder ueberschreiben nichts.
  * Mit Preis: preis_at = jetzt, Eintrag im Preisverlauf (ein Wert pro Tag).
+ * Regionen (Migros): 'region_preise' [region => preis] landen in shop_preise_region. Ein Produkt nur mit
+ * Regionspreisen (in der Standard-Region nicht erhaeltlich) hat preis NULL.
  */
 function produkt_ablegen(string $shop, array $d, string $quelle): int
 {
@@ -148,6 +189,11 @@ function produkt_ablegen(string $shop, array $d, string $quelle): int
     $menge = isset($d['packung_menge']) && $d['packung_menge'] !== null && $d['packung_menge'] !== '' ? (float) $d['packung_menge'] : null;
     if ($menge !== null && ($menge <= 0 || $menge > 10000000)) { $menge = null; }
     if ($menge === null) { $einheit = null; }
+    $regionPreise = [];
+    foreach ((array) ($d['region_preise'] ?? []) as $region => $rp) {
+        if (is_numeric($rp) && $rp > 0 && $rp <= 100000 && preg_match('/^[a-z0-9_-]{1,10}$/', (string) $region)) { $regionPreise[(string) $region] = round((float) $rp, 2); }
+    }
+    $mitPreis = $preis !== null || $regionPreise;
 
     $alt = db_eins('SELECT id FROM shop_produkte WHERE shop = ? AND nummer = ?', [$shop, $nummer]);
     $jetzt = jetzt();
@@ -159,7 +205,8 @@ function produkt_ablegen(string $shop, array $d, string $quelle): int
             if ($v !== null && $v !== '') { $set[] = "$k = ?"; $p[] = $k === 'url' ? mb_substr((string) $v, 0, 1000) : $v; }
         }
         if ($menge !== null) { $set[] = 'packung_menge = ?'; $set[] = 'packung_einheit = ?'; array_push($p, $menge, $einheit); }
-        if ($preis !== null) { $set[] = 'preis = ?'; $set[] = 'preis_at = ?'; $set[] = "status = 'ok'"; $set[] = 'meldung = NULL'; array_push($p, $preis, $jetzt); }
+        if ($preis !== null) { $set[] = 'preis = ?'; $set[] = 'preis_at = ?'; array_push($p, $preis, $jetzt); }
+        if ($mitPreis) { $set[] = "status = 'ok'"; $set[] = 'meldung = NULL'; }
         $p[] = $id;
         db_exec('UPDATE shop_produkte SET ' . implode(', ', $set) . ' WHERE id = ?', $p);
     } else {
@@ -167,12 +214,16 @@ function produkt_ablegen(string $shop, array $d, string $quelle): int
         db_exec('INSERT INTO shop_produkte (shop, nummer, name, marke, url, packung_menge, packung_einheit, preis, preis_at, quelle, gtin, kategorie, status, geprueft_at, created_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [$shop, $nummer, $name, $d['marke'] ?? null, isset($d['url']) ? mb_substr((string) $d['url'], 0, 1000) : null, $menge, $einheit, $preis,
-             $preis !== null ? $jetzt : null, $quelle, $d['gtin'] ?? null, $d['kategorie'] ?? null, $preis !== null ? 'ok' : 'neu', $jetzt, $jetzt]);
+             $preis !== null ? $jetzt : null, $quelle, $d['gtin'] ?? null, $d['kategorie'] ?? null, $mitPreis ? 'ok' : 'neu', $jetzt, $jetzt]);
         $id = db_id();
     }
     if ($preis !== null) {
         db_exec('INSERT INTO shop_preise (produkt_id, datum, preis, quelle) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE preis = VALUES(preis), quelle = VALUES(quelle)',
             [$id, gmdate('Y-m-d'), $preis, $quelle]);
+    }
+    foreach ($regionPreise as $region => $rp) {
+        db_exec('INSERT INTO shop_preise_region (produkt_id, region, preis, preis_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE preis = VALUES(preis), preis_at = VALUES(preis_at)',
+            [$id, $region, $rp, $jetzt]);
     }
     return $id;
 }

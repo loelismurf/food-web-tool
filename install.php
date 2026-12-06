@@ -136,6 +136,15 @@ if ($ok) {
             db_exec('UPDATE plaene SET org_id = ? WHERE org_id IS NULL', [$oid]);
             $meldungen[] = ['ok', "Migration: {$ohneOrg} Plan/Pläne der ersten Organisation zugeordnet"];
         }
+        // Dez 2026: Migros-Region (Genossenschaft) pro Verein und Plan (Preise der Regionen: shop_preise_region)
+        if (spalte_fehlt('organisationen', 'migros_region')) {
+            db()->exec('ALTER TABLE organisationen ADD COLUMN migros_region VARCHAR(10) NULL AFTER laden');
+            $meldungen[] = ['ok', 'Migration: Spalte organisationen.migros_region angelegt'];
+        }
+        if (spalte_fehlt('plaene', 'migros_region')) {
+            db()->exec('ALTER TABLE plaene ADD COLUMN migros_region VARCHAR(10) NULL AFTER laden');
+            $meldungen[] = ['ok', 'Migration: Spalte plaene.migros_region angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];

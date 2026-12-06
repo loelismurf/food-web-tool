@@ -14,11 +14,19 @@
  *  - Produkte einer Kategorie samt Unterkategorien: POST /product-display/public/web/v1/products/category/<id>/search
  *    {from, limit <= 1000} -> productIds (uid), numberOfProducts.
  *  - Produktkarten: POST /product-display/public/v4/product-cards {offerFilter, productFilter: {uids|migrosIds}},
- *    hoechstens 500 pro Abruf. offerFilter.region = Genossenschaft (MIGROS_GENOSSENSCHAFT, Standard gmzh wie die
- *    Webseite): Mit «national» fehlt bei regionalen Produkten (Gemuese, Brot ...) der Preis, die Genossenschaft
- *    liefert dieselben nationalen Preise plus die regionalen. Felder: migrosId, title («Marke · Name»), brand, gtins, breadcrumb,
- *    offer.quantity («3l», «6 x 1.5l»), offer.price.effectiveValue (regulaerer Preis; Aktionen stehen separat in
- *    offer.promotionPrice und werden nicht genommen), offer.price.unitPrice (Grundpreis).
+ *    hoechstens 500 pro Abruf. Felder: uid, migrosId, title («Marke · Name»), brand, gtins, breadcrumb,
+ *    offer.quantity («3l», «6 x 1.5l»), offer.price.effectiveValue
+ *    (regulaerer Preis; Aktionen stehen separat in offer.promotionPrice und werden nicht genommen),
+ *    offer.price.unitPrice (Grundpreis).
+ *
+ * Regionen = Genossenschaften (regionen()). Suche und Karten bekommen die Genossenschaft als regionId/region:
+ * Die Suche liefert deren Sortiment, die Karten deren Preise. Mit «national» fehlt bei regionalen Produkten
+ * (Gemuese, Brot ...) der Preis; mit einer Genossenschaft melden alle Karten offer.type STANDARD, und auch
+ * gewoehnliche Produkte koennen anders kosten (Dez 2026, Fruechte Aare/Ostschweiz: 9 von 407 Preisen anders,
+ * 57 nur in Aare, 36 nur in Ostschweiz). Darum liest der Crawler jede Region vollstaendig:
+ * Standard-Region MIGROS_GENOSSENSCHAFT (gmaa) -> shop_produkte.preis, jede weitere Region, die ein Verein oder
+ * Plan gewaehlt hat (migros_regionen_in_gebrauch) -> 'region_preise' -> shop_preise_region. Pro Region und
+ * Kategorieseite 1 Suche + 2 Kartenabrufe. Die Kosten nehmen den Preis der Region des Plans.
  * robots.txt sperrt diese Pfade nicht und hat keinen Crawl-delay. Riko haelt trotzdem 1 s zwischen zwei Abrufen
  * ein (plus die Pause des Syncs zwischen den Seiten). Bei 403/429 oder Bot-Schutz: «gesperrt», kein Umgehen;
  * dann bleibt das Lesezeichen (Browser-Import).
@@ -45,20 +53,38 @@ final class ShopMigros extends ShopModul
     private const API_PAUSE = 1.0;   // Sekunden zwischen zwei eigenen Abrufen
     private const MAX_PRIO_SYNC = 3; // Full Sync: Lebensmittel (0) und Haushalt (3)
     /** Genossenschaften; regionale Produkte haben nur mit einer davon einen Preis («national» liefert ~10 % ohne Preis) */
-    private const GENOSSENSCHAFTEN = ['gmzh', 'gmaa', 'gmos', 'gmlu', 'gmbs', 'gmge', 'gmnf', 'gmvd', 'gmvs', 'gmti'];
+    private const GENOSSENSCHAFTEN = [
+        'gmaa' => 'Aare (Bern, Aargau, Solothurn)', 'gmzh' => 'Zürich', 'gmos' => 'Ostschweiz', 'gmlu' => 'Luzern (Zentralschweiz)',
+        'gmbs' => 'Basel', 'gmge' => 'Genf', 'gmnf' => 'Neuenburg-Freiburg', 'gmvd' => 'Waadt', 'gmvs' => 'Wallis', 'gmti' => 'Tessin',
+    ];
+    private const STANDARD_REGION = 'gmaa';
 
     private ?string $token = null;
     private float $letzterAbruf = 0.0;
     /** Kategorie-Pfad -> id */
     private array $kategorien = [];
 
-    // ------------------------------------------------------------------ Schnittstelle
-    /** MIGROS_GENOSSENSCHAFT aus der .env, Standard Zuerich (wie die deutsche Webseite ohne gewaehlte Filiale) */
-    private function region(): string
+    // ------------------------------------------------------------------ Regionen
+    public function regionen(): array { return self::GENOSSENSCHAFTEN; }
+
+    /** MIGROS_GENOSSENSCHAFT aus der .env, sonst Aare */
+    public function standard_region(): string
     {
-        $g = strtolower(trim((string) env('MIGROS_GENOSSENSCHAFT', 'gmzh')));
-        return in_array($g, self::GENOSSENSCHAFTEN, true) ? $g : 'gmzh';
+        $g = strtolower(trim((string) env('MIGROS_GENOSSENSCHAFT', self::STANDARD_REGION)));
+        return isset(self::GENOSSENSCHAFTEN[$g]) ? $g : self::STANDARD_REGION;
     }
+
+    /** Regionen, die der Crawler liest: Standard zuerst, dann die von Vereinen und Plaenen gewaehlten */
+    public function regionen_aktiv(): array
+    {
+        $r = [$this->standard_region()];
+        if (function_exists('migros_regionen_in_gebrauch')) {
+            foreach (migros_regionen_in_gebrauch() as $x) { if (isset(self::GENOSSENSCHAFTEN[$x])) { $r[] = $x; } }
+        }
+        return array_values(array_unique($r));
+    }
+
+    // ------------------------------------------------------------------ Schnittstelle
 
     private function drosseln(): void
     {
@@ -128,24 +154,51 @@ final class ShopMigros extends ShopModul
         return $this->kategorien[$pfad];
     }
 
-    /** Produktkarten zu uids oder migrosIds -> Produkte (500 pro Abruf) */
-    private function karten(array $ids, string $feld = 'uids'): array
+    /** Produktkarten zu uids oder migrosIds in einer Region (500 pro Abruf) -> rohe Karten */
+    private function karten(array $ids, string $feld, string $region): array
     {
-        $produkte = [];
+        $karten = [];
         foreach (array_chunk(array_values($ids), self::KARTEN) as $teil) {
             $j = $this->api('/product-display/public/v4/product-cards', [
-                'offerFilter' => ['region' => $this->region(), 'storeType' => 'OFFLINE'],
+                'offerFilter' => ['region' => $region, 'storeType' => 'OFFLINE'],
                 'productFilter' => [$feld => $teil],
             ]);
-            foreach ($j as $k) {
-                $p = is_array($k) ? $this->karte_produkt($k) : null;
-                if ($p) { $produkte[$p['nummer']] = $p; }
-            }
+            foreach ($j as $k) { if (is_array($k)) { $karten[] = $k; } }
         }
-        return array_values($produkte);
+        return $karten;
     }
 
-    /** Produktkarte -> Produkt-Array der App */
+    /** Suche in einer Kategorie und Region -> [uids, Anzahl total] */
+    private function suche(int $kategorie, string $region, int $from, int $limit): array
+    {
+        $s = $this->api('/product-display/public/web/v1/products/category/' . $kategorie . '/search', [
+            'regionId' => $region, 'language' => 'de', 'sortFields' => [], 'sortOrder' => 'asc',
+            'from' => $from, 'limit' => $limit, 'filters' => new stdClass(), 'enabledSponsoredProducts' => false,
+        ]);
+        $ids = array_values(array_map('intval', array_filter((array) ($s['productIds'] ?? []), static fn ($x) => is_int($x) || (is_string($x) && ctype_digit($x)))));
+        return [$ids, (int) ($s['numberOfProducts'] ?? 0)];
+    }
+
+    /** Karte aus $region in die Produktliste uebernehmen: Standard-Region -> preis, sonst region_preise[$region] */
+    private function produkt_mischen(array &$produkte, array $k, string $region): void
+    {
+        $p = $this->karte_produkt($k);
+        if (!$p) { return; }
+        $p['region_preise'] = [];
+        if ($region !== $this->standard_region()) {
+            if ($p['preis'] !== null) { $p['region_preise'][$region] = $p['preis']; }
+            $p['preis'] = null;
+        }
+        $nr = $p['nummer'];
+        if (!isset($produkte[$nr])) {
+            $produkte[$nr] = $p;
+        } else {
+            $produkte[$nr]['region_preise'] += $p['region_preise'];
+            $produkte[$nr]['preis'] ??= $p['preis'];
+        }
+    }
+
+    /** Produktkarte -> Produkt-Array der App (Preis der Region der Karte) */
     private function karte_produkt(array $k): ?array
     {
         $nr = (string) ($k['migrosId'] ?? '');
@@ -184,24 +237,29 @@ final class ShopMigros extends ShopModul
         $webSeite = isset($q['page']) && is_string($q['page']) && (int) $q['page'] > 0;
         $from = $webSeite ? ((int) $q['page'] - 1) * self::SEITE_WEB : max(0, (int) ($q['from'] ?? 0));
         $limit = $webSeite ? self::SEITE_WEB : self::SEITE;
-        $s = $this->api('/product-display/public/web/v1/products/category/' . $this->kategorie_id($pfad) . '/search', [
-            'regionId' => $this->region(), 'language' => 'de', 'sortFields' => [], 'sortOrder' => 'asc',
-            'from' => $from, 'limit' => $limit, 'filters' => new stdClass(), 'enabledSponsoredProducts' => false,
-        ]);
-        $ids = array_values(array_filter((array) ($s['productIds'] ?? []), static fn ($x) => is_int($x) || (is_string($x) && ctype_digit($x))));
-        $produkte = $ids ? $this->karten($ids) : [];
-        $total = (int) ($s['numberOfProducts'] ?? 0);
-        $weiter = !$webSeite && $ids && $from + $limit < $total ? 'https://www.migros.ch/de/category/' . $pfad . '?from=' . ($from + $limit) : null;
-        return [$produkte, $weiter];
+        $kategorie = $this->kategorie_id($pfad);
+        $produkte = [];
+        $weiter = false;
+        foreach ($this->regionen_aktiv() as $region) {
+            [$ids, $total] = $this->suche($kategorie, $region, $from, $limit);
+            $weiter = $weiter || ($ids && $from + $limit < $total);
+            foreach ($ids ? $this->karten($ids, 'uids', $region) : [] as $k) { $this->produkt_mischen($produkte, $k, $region); }
+        }
+        $naechste = !$webSeite && $weiter ? 'https://www.migros.ch/de/category/' . $pfad . '?from=' . ($from + $limit) : null;
+        return [array_values($produkte), $naechste];
     }
 
     // ------------------------------------------------------------------ Crawler
     public function produkt_abrufen(string $nummer, ?string $url = null): array
     {
         if (!preg_match('/^\d{6,20}$/', $nummer)) { throw new RuntimeException('Keine Produktdaten: ungültige Migros-Nummer'); }
-        $p = $this->karten([$nummer], 'migrosIds')[0] ?? null;
+        $produkte = [];
+        foreach ($this->regionen_aktiv() as $region) {
+            foreach ($this->karten([$nummer], 'migrosIds', $region) as $k) { $this->produkt_mischen($produkte, $k, $region); }
+        }
+        $p = $produkte[$nummer] ?? null;
         if (!$p) { throw new ShopNichtGefunden('Produkt nicht mehr im Migros-Sortiment'); }
-        if ($p['preis'] === null) { throw new RuntimeException('Keine Produktdaten: Migros zeigt für dieses Produkt keinen Preis'); }
+        if ($p['preis'] === null && !$p['region_preise']) { throw new RuntimeException('Keine Produktdaten: Migros zeigt für dieses Produkt keinen Preis'); }
         return $p;
     }
 
@@ -274,7 +332,8 @@ final class ShopMigros extends ShopModul
 
     public function sync_hinweis(): string
     {
-        return 'Der Server liest Lebensmittel und Haushalt über die Schnittstelle der Migros-Webseite (anonymer Gast-Zugang, rund 19\'000 Produkte, 1000 pro Seite, 1 s zwischen den Abrufen, also etwa 2 Minuten). Danach aktualisiert der tägliche Lauf die Preise. Genommen wird der reguläre Preis, nicht der Aktionspreis. Sperrt Migros die Schnittstelle, bleibt das Lesezeichen.';
+        $namen = array_map(fn ($r) => self::GENOSSENSCHAFTEN[$r] . ($r === $this->standard_region() ? ' (Standard)' : ''), $this->regionen_aktiv());
+        return 'Der Server liest Lebensmittel und Haushalt über die Schnittstelle der Migros-Webseite (anonymer Gast-Zugang, rund 15\'000 Produkte, 1000 pro Seite, 1 s zwischen den Abrufen, also etwa 2 Minuten, jede weitere Region gleich viel dazu). Regionen: ' . implode(', ', $namen) . '. Weitere Regionen kommen dazu, sobald ein Verein oder Plan sie wählt; ihre Preise kommen mit dem nächsten täglichen Lauf. Genommen wird der reguläre Preis, nicht der Aktionspreis. Sperrt Migros die Schnittstelle, bleibt das Lesezeichen.';
     }
 
     /** Migros-Kacheln (Lesezeichen): «4 Franken 95, | M-Classic | Schweizer Rapsöl | 1 l | 4.95» – Marke separat */

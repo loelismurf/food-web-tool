@@ -122,6 +122,7 @@ function plan_oeffentlich(array $plan): array
         'tage_anzahl' => plan_tage_anzahl($plan),
         'personen' => (int) $plan['personen'],
         'laden' => $plan['laden'] ?? null,
+        'migros_region' => $plan['migros_region'] ?? null,
         'nc_ordner' => $plan['nc_fileid'] ? ['fileid' => $plan['nc_fileid'], 'pfad' => $plan['nc_pfad']] : null,
         'export_status' => $plan['export_status'],
         'export_meldung' => $plan['export_meldung'],
@@ -144,6 +145,13 @@ function plan_laden(int $planId, array $user): array
         'zeiten' => zeiten_liste($planId),
         'mahlzeiten' => mahlzeiten_laden($planId),
         'mitglieder' => mitglieder_liste($planId),
+        // Migros-Region: eigene Wahl des Plans, sonst die des Vereins (bzw. Standard)
+        'migros' => [
+            'region' => $plan['migros_region'] ?? null,
+            'verein' => plan_migros_region(['org_id' => $plan['org_id'] ?? null]),
+            'effektiv' => plan_migros_region($plan),
+            'regionen' => (object) shop_modul('migros')->regionen(),
+        ],
     ];
 }
 
@@ -272,6 +280,12 @@ function plan_meta_speichern(array $plan, array $user, array $d): void
         if ($verschiebung !== 0) { db_exec('UPDATE mahlzeiten SET tag = tag - ? WHERE plan_id = ?', [$verschiebung, $id]); }
         db_exec('UPDATE plaene SET name = ?, beschreibung = ?, start_datum = ?, end_datum = ?, updated_at = ?, geaendert_at = ? WHERE id = ?',
             [$p['name'], $p['beschreibung'], $p['start_datum'], $p['end_datum'], jetzt(), jetzt(), $id]);
+        if (array_key_exists('migros_region', $d)) {
+            $region = migros_region_pruefen($d['migros_region']);
+            db_exec('UPDATE plaene SET migros_region = ? WHERE id = ?', [$region, $id]);
+            if ($region !== null) { migros_region_vormerken($region); }
+            $p['migros_region'] = $region;
+        }
         verlauf($id, $user['id'], 'plan_bearbeitet', $p);
     });
 }
@@ -291,8 +305,8 @@ function plan_kopieren(array $plan, array $user, array $d): int
     $alt = (int) $plan['id'];
 
     return db_transaktion(static function () use ($plan, $user, $name, $start, $ende, $alt) {
-        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            [$plan['org_id'], $name, $plan['beschreibung'], $start, $ende, $plan['personen'], $plan['laden'] ?? null, $user['id'], jetzt(), jetzt(), jetzt()]);
+        db_exec('INSERT INTO plaene (org_id, name, beschreibung, start_datum, end_datum, personen, laden, migros_region, erstellt_von, created_at, updated_at, geaendert_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            [$plan['org_id'], $name, $plan['beschreibung'], $start, $ende, $plan['personen'], $plan['laden'] ?? null, $plan['migros_region'] ?? null, $user['id'], jetzt(), jetzt(), jetzt()]);
         $neu = db_id();
         db_exec('INSERT INTO plan_mitglieder (plan_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$neu, $user['id'], 'manager', jetzt()]);
 
