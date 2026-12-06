@@ -505,7 +505,7 @@ export async function zeigePreise() {
   lesezeichenVerdrahten(app);
   $$('[data-sammler-lz]').forEach((a) => {
     a.href = sammlerUrl();
-    a.onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken. Es liest alle Kategorien Seite für Seite (200 Produkte, 5 s Pause) und speichert sie hier.', '', 8000); };
+    a.onclick = (e) => { e.preventDefault(); toast('Das Lesezeichen in die Lesezeichenleiste ziehen und dann auf coop.ch anklicken. Es liest alle Kategorien Seite für Seite (bis 500 Produkte pro Abruf, 5 s Pause) und speichert sie hier.', '', 8000); };
   });
   $('#pr-url').onclick = () => produktPerUrl().then((p) => p && zeigePreise());
   $('#pr-eigen').onclick = () => produktDialog(null).then((p) => p && zeigePreise());

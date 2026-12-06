@@ -1,13 +1,15 @@
 // Sortiment-Sammler: Lesezeichen «Coop-Sortiment → Riko» und die Empfangsseite #/sammler in der App.
 //
 // Das Lesezeichen laeuft im Browser der Person auf www.coop.ch (dort, wo sie den Shop selbst offen hat). Es liest die
-// Kategorieseiten des Lebensmittel-Sortiments seitenweise (200 Produkte pro Seite, 5 s Pause = Crawl-delay der
-// robots.txt) und sammelt die Produkte im Tab. Das Sammeln haengt nicht von Riko ab:
+// Kategorieseiten des Lebensmittel-Sortiments seitenweise (pageSize=4000; Coop liefert hoechstens ~500 Produkte pro
+// Seite, der Rest kommt ueber page=2 ff.; 5 s Pause = Crawl-delay der robots.txt) und sammelt die Produkte im Tab.
+// Das Sammeln haengt nicht von Riko ab:
 //  - Ist ein Riko-Fenster verbunden (postMessage), werden die Seiten laufend uebertragen und dort ueber die API
 //    gespeichert (preise.php?aktion=import mit daten.teil=1); am Schluss aktion=sammler_abschluss (Log, Zuordnung).
 //  - Sonst (Popup blockiert, nicht angemeldet, Fenster zu) bleibt alles im Tab und laesst sich am Schluss als Datei
 //    (format riko-sortiment) speichern; die Empfangsseite #/sammler importiert sie.
-// Kein Umgehen von Bot-Schutz: Bei 403/429 oder Captcha bricht der Sammler ab und versucht es nicht erneut.
+// Kein Umgehen von Bot-Schutz: Bei 403/429 oder Captcha haelt der Sammler an und zeigt die Pruefung im Tab. Die Person
+// loest sie selbst; erst auf ihren Klick «Weiter sammeln» wird dieselbe Seite nochmals gelesen (kein automatischer Retry).
 import { app, esc, api } from './core.js';
 
 // ======================================================================= Lesezeichen (laeuft auf coop.ch)
@@ -88,7 +90,7 @@ function sammlerQuelle(A) {
 
   function zeigeAuswahl(kat) {
     box.innerHTML = `${kopf(true)}
-      <div style="color:#6b7280;font-size:12.5px;margin-bottom:8px">Liest die gewählten Kategorien in diesem Tab, Seite für Seite (200 Produkte pro Seite, 5 s Pause). Ein Riko-Fenster speichert laufend mit; geht es nicht auf, speicherst du am Schluss eine Datei und importierst sie in Riko.</div>
+      <div style="color:#6b7280;font-size:12.5px;margin-bottom:8px">Liest die gewählten Kategorien in diesem Tab, bis 500 Produkte pro Abruf, 5 s Pause (das ganze Sortiment dauert wenige Minuten). Ein Riko-Fenster speichert laufend mit; geht es nicht auf, speicherst du am Schluss eine Datei und importierst sie in Riko.</div>
       ${hier ? `<label style="display:flex;gap:6px;margin:4px 0;padding:6px 8px;background:#f3f4f6;border-radius:8px"><input type="radio" name="rk-art" value="hier"> <span>Nur diese Kategorie: <b>${esc(hier.name)}</b></span></label>
       <label style="display:flex;gap:6px;margin:4px 0;padding:6px 8px;background:#f3f4f6;border-radius:8px"><input type="radio" name="rk-art" value="alle" checked> <span>Ganzes Lebensmittel-Sortiment:</span></label>` : ''}
       <div style="margin:4px 0 6px ${hier ? '22px' : '0'}">${kat.map((k) => `<label style="display:flex;gap:6px;margin:2px 0"><input type="checkbox" data-pfad="${esc(k.pfad)}" data-name="${esc(k.name)}" ${/traiteur/.test(k.pfad) ? '' : 'checked'}> ${esc(k.name)}</label>`).join('') || '<i>Keine Kategorien gefunden.</i>'}</div>
@@ -104,11 +106,13 @@ function sammlerQuelle(A) {
   }
 
   async function seiteLesen(pfad, n) {
-    const r = await fetch(pfad + '?page=' + n + '&pageSize=200', { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+    const r = await fetch(pfad + '?page=' + n + '&pageSize=4000', { credentials: 'same-origin', headers: { Accept: 'text/html' } });
     const h = await r.text();
     const hatDaten = h.includes('data-pagecontent-json');
     if (r.status === 403 || r.status === 429 || (!hatDaten && /captcha-delivery|geo\.captcha|datadome/i.test(h))) {
-      throw new Error('Coop zeigt eine Sicherheitsprüfung (Bot-Schutz). Bisher Gesammeltes bleibt erhalten. Später nochmals starten – der Sammler versucht es bewusst nicht von selbst erneut.');
+      const f = new Error('Coop zeigt eine Sicherheitsprüfung (Bot-Schutz). Bisher Gesammeltes bleibt erhalten.');
+      f.sperre = true;
+      throw f;
     }
     if (!r.ok) throw new Error('Coop antwortet mit Status ' + r.status);
     const d = new DOMParser().parseFromString(h, 'text/html');
@@ -138,6 +142,26 @@ function sammlerQuelle(A) {
   }
 
   let zeigeAktuell = null;
+  let pruefung = null; // { url, ok, gezeigt } solange eine Sicherheitspruefung auf die Person wartet
+
+  // Pruefung im Tab zeigen; die Person loest sie selbst. -> true = weiter sammeln, false = beenden
+  function pruefungZeigen(url) {
+    return new Promise((ok) => { pruefung = { url, ok, gezeigt: false }; zeigeAktuell(); });
+  }
+
+  function pruefungZeichnen() {
+    box.style.width = '480px';
+    box.innerHTML = `${kopf(false)}
+      <div style="font-size:15px;font-weight:700;color:#b45309">Coop möchte prüfen, ob du ein Mensch bist</div>
+      <div style="margin:6px 0;font-size:13px">Löse die Prüfung unten selbst (oder öffne die Seite in einem neuen Tab und löse sie dort). Danach auf <b>«Weiter sammeln»</b> klicken – es geht an derselben Stelle weiter. Gesammelt: ${z.gesammelt.toLocaleString('de-CH')} Produkte.</div>
+      <iframe src="${esc(pruefung.url)}" style="width:100%;height:420px;border:1px solid #d1d5db;border-radius:8px;background:#fff"></iframe>
+      <div style="font-size:12.5px;margin-top:4px"><a href="${esc(pruefung.url)}" target="_blank" rel="noopener">Seite in neuem Tab öffnen ↗</a></div>
+      ${knopf('data-weiter', 'Weiter sammeln', true)}${knopf('data-ende', 'Beenden')}`;
+    const fertig = (weiter) => { const p = pruefung; pruefung = null; box.style.width = '370px'; p.ok(weiter); };
+    box.querySelector('[data-weiter]').onclick = () => fertig(true);
+    box.querySelector('[data-ende]').onclick = () => fertig(false);
+  }
+
   async function sammeln(ziele) {
     let stopp = false; let status = ''; const log = []; const start = Date.now();
     const gesehen = new Set();
@@ -145,6 +169,7 @@ function sammlerQuelle(A) {
     window.addEventListener('beforeunload', (e) => { if (laeuft) { e.preventDefault(); e.returnValue = ''; } });
     zeigeAktuell = () => {
       if (!laeuft) return;
+      if (pruefung) { if (!pruefung.gezeigt) { pruefung.gezeigt = true; pruefungZeichnen(); } return; }
       const min = Math.round((Date.now() - start) / 60000);
       box.innerHTML = `${kopf(false)}
         <div style="font-size:22px;font-weight:700">${z.gesammelt.toLocaleString('de-CH')} <span style="font-size:13px;font-weight:400;color:#6b7280">Produkte gesammelt · ${z.seiten} Seiten · ${min} min</span></div>
@@ -165,13 +190,25 @@ function sammlerQuelle(A) {
           if (stopp) break;
           status = `<b>${esc(k.name)}</b> – Seite ${n} wird gelesen …`;
           zeigeAktuell();
-          const s = await seiteLesen(k.pfad, n);
+          let s;
+          for (;;) {
+            try { s = await seiteLesen(k.pfad, n); break; } catch (e) {
+              // Sicherheitspruefung: anhalten, Person loest sie selbst; nur auf ihren Klick dieselbe Seite nochmals
+              if (!e.sperre || !(await pruefungZeigen(location.origin + k.pfad + '?page=' + n + '&pageSize=4000'))) throw e;
+              status = `<b>${esc(k.name)}</b> – Seite ${n} wird nach der Prüfung nochmals gelesen …`;
+              zeigeAktuell();
+            }
+          }
           z.seiten++;
           const neue = s.produkte.filter((p) => !gesehen.has(p.nr) && p.preis);
           neue.forEach((p) => { gesehen.add(p.nr); alle.push(p); });
           z.gesammelt = alle.length;
           anzahl += neue.length;
-          if (neue.length) { offen.push({ typ: 'riko-seite', url: location.origin + k.pfad + '?page=' + n, kategorie: k.name, seite: n, produkte: neue }); liefern(); }
+          // in Portionen an Riko (der Import nimmt hoechstens 1000 Produkte pro Anfrage)
+          for (let i = 0; i < neue.length; i += 250) {
+            offen.push({ typ: 'riko-seite', url: location.origin + k.pfad + '?page=' + n, kategorie: k.name, seite: n, produkte: neue.slice(i, i + 250) });
+          }
+          if (neue.length) liefern();
           if (!s.weiter || !s.produkte.length) break;
         }
         log.unshift(`✓ ${esc(k.name)}: ${anzahl} Produkte`);

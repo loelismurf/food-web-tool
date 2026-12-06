@@ -8,7 +8,7 @@
  * meldet dann «gesperrt»; Preise kommen ueber den Browser-Import oder manuell.
  *
  * Sortiment-Sammler (Lesezeichen «Coop-Sortiment → Riko», js/sammler.js): laeuft im Browser der Person auf coop.ch
- * und liest die Kategorieseiten (.../c/m_XXXX?page=N&pageSize=200). Die Produkte stehen dort als JSON im Attribut
+ * und liest die Kategorieseiten (.../c/m_XXXX?page=N&pageSize=4000; Coop liefert hoechstens ~500 pro Seite). Die Produkte stehen dort als JSON im Attribut
  * <meta data-pagecontent-json> (anchors[name=productTile].json.elements: id, title, brand, quantity, price,
  * priceContext, udoCat). Pause 5 s pro Seite (Crawl-delay der robots.txt), Abbruch bei 403/429/Captcha.
  * Full Sync (Browser): Auch Sitemap und robots.txt sind gesperrt. Die Warteschlange beginnt bei der
