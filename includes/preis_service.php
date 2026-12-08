@@ -793,7 +793,7 @@ function artikel_preisstatus(array $namen, ?array $shops = null): array
 function artikel_ohne_zuordnung(int $limit = 200): array
 {
     return array_map(static fn ($a) => ['id' => (int) $a['id'], 'name' => $a['name'], 'einheit' => $a['einheit'], 'abteilung' => $a['abteilung'], 'verwendet' => (int) $a['verwendet']],
-        db_alle("SELECT a.*, (SELECT COUNT(*) FROM rezept_zutaten rz WHERE rz.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_artikel ma WHERE ma.artikel_id = a.id) AS verwendet
+        db_alle("SELECT a.*, (SELECT COUNT(*) FROM rezept_zutaten rz WHERE rz.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_artikel ma WHERE ma.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_rezept_zutaten mrz WHERE mrz.artikel_id = a.id) AS verwendet
                  FROM artikel a WHERE NOT EXISTS (SELECT 1 FROM artikel_produkte ap WHERE ap.artikel_id = a.id AND ap.art <> 'abgelehnt')
                  ORDER BY verwendet DESC, a.name LIMIT " . max(1, min(1000, $limit))));
 }

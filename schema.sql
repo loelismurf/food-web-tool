@@ -176,6 +176,20 @@ CREATE TABLE IF NOT EXISTS mahlzeit_rezepte (
     CONSTRAINT fk_mr_rez FOREIGN KEY (rezept_id) REFERENCES rezepte(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Zutaten eines Rezepts, nur fuer diesen Eintrag angepasst (mahlzeit_rezepte.angepasst = 1).
+-- Ersetzen die Zutaten des Rezepts vollstaendig; Mengen gelten wie im Rezept fuer rezepte.portionen.
+CREATE TABLE IF NOT EXISTS mahlzeit_rezept_zutaten (
+    id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    mahlzeit_rezept_id  INT UNSIGNED NOT NULL,
+    artikel_id          INT UNSIGNED NOT NULL,
+    menge               DECIMAL(12,3) NULL,
+    einheit             VARCHAR(20) NOT NULL DEFAULT '',
+    notiz               VARCHAR(200) NULL,
+    sort                INT NOT NULL DEFAULT 0,
+    CONSTRAINT fk_mrz_mr FOREIGN KEY (mahlzeit_rezept_id) REFERENCES mahlzeit_rezepte(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mrz_art FOREIGN KEY (artikel_id) REFERENCES artikel(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Direkt zugeordnete Artikel (v.a. fuer "Diverses": Verbrauchsmaterial, Brot, Getraenke ...)
 CREATE TABLE IF NOT EXISTS mahlzeit_artikel (
     id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

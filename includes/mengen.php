@@ -7,6 +7,7 @@
  * Portionen = Summe Anzahl x gruppe.faktor   (z.B. Woelfe 0.7, Pios 1.2)
  * Manuelle Portionen (mahlzeit.personen) ueberschreiben die Gruppen.
  * Rezeptzeile: zutat.menge x (rezept-Portionen ?? Portionen) / rezept.portionen
+ * Zutaten: mahlzeit_rezept.zutaten (fuer diesen Eintrag angepasst) ?? Zutaten des Rezepts
  * Artikel: pro_person ? menge x Portionen : menge
  */
 
@@ -32,6 +33,12 @@ function essen_effektiv(?array $mahlzeit, ?array $tag, array $gruppen): array
 function rezept_portionen(array $mahlzeitRezept, float $portionen): float
 {
     return $mahlzeitRezept['personen'] !== null ? (float) $mahlzeitRezept['personen'] : $portionen;
+}
+
+/** Zutaten eines Rezepts in einem Eintrag: angepasste Liste ?? $rezeptZutaten */
+function rezept_zutaten_effektiv(array $mahlzeitRezept, array $rezeptZutaten): array
+{
+    return isset($mahlzeitRezept['zutaten']) && is_array($mahlzeitRezept['zutaten']) ? $mahlzeitRezept['zutaten'] : $rezeptZutaten;
 }
 
 function menge_skaliert(?float $menge, float $portionen, int $rezeptPortionen): ?float

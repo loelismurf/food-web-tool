@@ -150,6 +150,11 @@ if ($ok) {
             db()->exec('ALTER TABLE plaene ADD COLUMN laeden VARCHAR(200) NULL AFTER laden');
             $meldungen[] = ['ok', 'Migration: Spalte plaene.laeden angelegt'];
         }
+        // Dez 2026: Zutaten eines Rezepts pro Eintrag anpassen (Zeilen in mahlzeit_rezept_zutaten)
+        if (spalte_fehlt('mahlzeit_rezepte', 'angepasst')) {
+            db()->exec('ALTER TABLE mahlzeit_rezepte ADD COLUMN angepasst TINYINT(1) NOT NULL DEFAULT 0 AFTER personen');
+            $meldungen[] = ['ok', 'Migration: Spalte mahlzeit_rezepte.angepasst angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];

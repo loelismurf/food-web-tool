@@ -2,6 +2,8 @@
 /**
  * Fachlogik Mahlzeiten (Eintraege im Wochenplan: Tag x Zeile).
  * Ein Eintrag hat Titel, Kategorie, optional abweichende Personenzahl, Rezepte und direkte Artikel.
+ * Pro Rezept koennen die Zutaten nur fuer diesen Eintrag angepasst werden (mahlzeit_rezepte.angepasst,
+ * mahlzeit_rezept_zutaten). Sie ersetzen dann die Zutaten des Rezepts; das Rezept selbst bleibt unveraendert.
  * Personen/Portionen ueber Personengruppen (mahlzeit_gruppen ?? tag_gruppen ?? Gruppe), siehe includes/mengen.php.
  * Uhrzeit gehoert zur Zelle (zellen_zeiten), nicht zum Eintrag. mahlzeit_speichern setzt sie optional mit (zeit).
  */
@@ -22,14 +24,32 @@ function mahlzeiten_laden(int $planId, ?array $ids = null): array
     if (!$zeilen) { return []; }
     $mids = array_map(static fn ($m) => (int) $m['id'], $zeilen);
 
+    $mrZeilen = db_alle('SELECT mr.*, r.name, r.portionen FROM mahlzeit_rezepte mr JOIN rezepte r ON r.id = mr.rezept_id
+                         WHERE mr.mahlzeit_id IN (' . db_in($mids) . ') ORDER BY mr.sort, mr.id', $mids);
+    $eigene = [];
+    $mrIds = array_map(static fn ($r) => (int) $r['id'], array_filter($mrZeilen, static fn ($r) => (int) $r['angepasst'] === 1));
+    if ($mrIds) {
+        foreach (db_alle('SELECT z.*, a.name, a.abteilung FROM mahlzeit_rezept_zutaten z JOIN artikel a ON a.id = z.artikel_id
+                          WHERE z.mahlzeit_rezept_id IN (' . db_in($mrIds) . ') ORDER BY z.sort, z.id', $mrIds) as $z) {
+            $eigene[(int) $z['mahlzeit_rezept_id']][] = [
+                'artikel_id' => (int) $z['artikel_id'],
+                'name' => $z['name'],
+                'abteilung' => $z['abteilung'],
+                'menge' => $z['menge'] === null ? null : (float) $z['menge'],
+                'einheit' => $z['einheit'],
+                'notiz' => $z['notiz'],
+            ];
+        }
+    }
     $rezepte = [];
-    foreach (db_alle('SELECT mr.*, r.name, r.portionen FROM mahlzeit_rezepte mr JOIN rezepte r ON r.id = mr.rezept_id
-                      WHERE mr.mahlzeit_id IN (' . db_in($mids) . ') ORDER BY mr.sort, mr.id', $mids) as $r) {
+    foreach ($mrZeilen as $r) {
         $rezepte[(int) $r['mahlzeit_id']][] = [
             'rezept_id' => (int) $r['rezept_id'],
             'name' => $r['name'],
             'portionen' => (int) $r['portionen'],
             'personen' => $r['personen'] === null ? null : (int) $r['personen'],
+            // null = Zutaten des Rezepts; Liste = nur fuer diesen Eintrag angepasst (Mengen fuer rezept.portionen)
+            'zutaten' => (int) $r['angepasst'] === 1 ? ($eigene[(int) $r['id']] ?? []) : null,
         ];
     }
     $artikel = [];
@@ -100,7 +120,22 @@ function mahlzeit_speichern(array $plan, array $user, array $d): array
     foreach (array_values((array) ($d['rezepte'] ?? [])) as $r) {
         $rid = int_feld($r['rezept_id'] ?? null, 1, PHP_INT_MAX, false, 'Rezept');
         if (!db_wert('SELECT 1 FROM rezepte WHERE id = ?', [$rid])) { throw new AppFehler('Ein gewähltes Rezept existiert nicht mehr'); }
-        $rezepte[] = ['rezept_id' => $rid, 'personen' => int_feld($r['personen'] ?? null, 0, 100000, true, 'Personenzahl Rezept')];
+        $zutaten = null;
+        if (isset($r['zutaten']) && is_array($r['zutaten'])) {
+            $zutaten = [];
+            foreach (array_values($r['zutaten']) as $z) {
+                $name = trim((string) ($z['name'] ?? ''));
+                if ($name === '') { continue; }
+                $zutaten[] = [
+                    'name' => $name,
+                    'menge' => menge_feld($z['menge'] ?? null),
+                    'einheit' => (string) text_feld($z['einheit'] ?? '', 20, false, 'Einheit'),
+                    'notiz' => text_feld($z['notiz'] ?? '', 200, false, 'Notiz'),
+                ];
+            }
+            if (count($zutaten) > 200) { throw new AppFehler('Zu viele Zutaten in einem Rezept'); }
+        }
+        $rezepte[] = ['rezept_id' => $rid, 'personen' => int_feld($r['personen'] ?? null, 0, 100000, true, 'Personenzahl Rezept'), 'zutaten' => $zutaten];
     }
     $artikel = [];
     foreach (array_values((array) ($d['artikel'] ?? [])) as $a) {
@@ -140,7 +175,15 @@ function mahlzeit_speichern(array $plan, array $user, array $d): array
             db_exec('INSERT INTO mahlzeit_gruppen (mahlzeit_id, gruppe_id, anzahl) VALUES (?,?,?)', [$id, $gid, $n]);
         }
         foreach ($rezepte as $i => $r) {
-            db_exec('INSERT INTO mahlzeit_rezepte (mahlzeit_id, rezept_id, personen, sort) VALUES (?,?,?,?)', [$id, $r['rezept_id'], $r['personen'], $i]);
+            db_exec('INSERT INTO mahlzeit_rezepte (mahlzeit_id, rezept_id, personen, angepasst, sort) VALUES (?,?,?,?,?)',
+                [$id, $r['rezept_id'], $r['personen'], $r['zutaten'] === null ? 0 : 1, $i]);
+            if ($r['zutaten'] !== null) {
+                $mrId = db_id();
+                foreach ($r['zutaten'] as $j => $z) {
+                    db_exec('INSERT INTO mahlzeit_rezept_zutaten (mahlzeit_rezept_id, artikel_id, menge, einheit, notiz, sort) VALUES (?,?,?,?,?,?)',
+                        [$mrId, artikel_id_fuer($z['name'], $z['einheit']), $z['menge'], $z['einheit'], $z['notiz'], $j]);
+                }
+            }
         }
         foreach ($artikel as $i => $a) {
             db_exec('INSERT INTO mahlzeit_artikel (mahlzeit_id, artikel_id, menge, einheit, pro_person, notiz, sort) VALUES (?,?,?,?,?,?,?)',
@@ -195,7 +238,7 @@ function mahlzeit_verschieben(array $plan, array $user, array $d): array
 }
 
 /**
- * Kopiert einen Eintrag samt Rezepten, Artikeln und Gruppenanzahlen (auch in einen anderen Plan).
+ * Kopiert einen Eintrag samt Rezepten (mit angepassten Zutaten), Artikeln und Gruppenanzahlen (auch in einen anderen Plan).
  * $gruppenMap: alte -> neue Gruppen-ID (null = gleicher Plan). Gibt neue ID zurueck.
  */
 function mahlzeit_duplizieren(int $id, int $zielPlan, int $tag, int $typId, int $sort, ?int $kategorieId, array $user, ?array $gruppenMap = null): int
@@ -208,7 +251,14 @@ function mahlzeit_duplizieren(int $id, int $zielPlan, int $tag, int $typId, int 
         $gid = $gruppenMap === null ? (int) $g['gruppe_id'] : ($gruppenMap[(int) $g['gruppe_id']] ?? null);
         if ($gid) { db_exec('INSERT INTO mahlzeit_gruppen (mahlzeit_id, gruppe_id, anzahl) VALUES (?,?,?)', [$neu, $gid, $g['anzahl']]); }
     }
-    db_exec('INSERT INTO mahlzeit_rezepte (mahlzeit_id, rezept_id, personen, sort) SELECT ?, rezept_id, personen, sort FROM mahlzeit_rezepte WHERE mahlzeit_id = ?', [$neu, $id]);
+    foreach (db_alle('SELECT * FROM mahlzeit_rezepte WHERE mahlzeit_id = ? ORDER BY sort, id', [$id]) as $mr) {
+        db_exec('INSERT INTO mahlzeit_rezepte (mahlzeit_id, rezept_id, personen, angepasst, sort) VALUES (?,?,?,?,?)',
+            [$neu, $mr['rezept_id'], $mr['personen'], $mr['angepasst'], $mr['sort']]);
+        if ((int) $mr['angepasst'] === 1) {
+            db_exec('INSERT INTO mahlzeit_rezept_zutaten (mahlzeit_rezept_id, artikel_id, menge, einheit, notiz, sort)
+                     SELECT ?, artikel_id, menge, einheit, notiz, sort FROM mahlzeit_rezept_zutaten WHERE mahlzeit_rezept_id = ?', [db_id(), $mr['id']]);
+        }
+    }
     db_exec('INSERT INTO mahlzeit_artikel (mahlzeit_id, artikel_id, menge, einheit, pro_person, notiz, sort) SELECT ?, artikel_id, menge, einheit, pro_person, notiz, sort FROM mahlzeit_artikel WHERE mahlzeit_id = ?', [$neu, $id]);
     return $neu;
 }

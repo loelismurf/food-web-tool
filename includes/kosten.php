@@ -111,7 +111,7 @@ function kosten_produkt_waehlen(array $produkte, ?string $laden, float $menge, s
 
 /**
  * Alle Mengenzeilen eines Plans: [{mahlzeit_id, tag, artikel_id, name, abteilung, menge, einheit}]
- * (Rezepte skaliert, direkte Artikel pro Person oder fix) – wie js/mengen.js mengenSumme()
+ * (Rezepte skaliert, angepasste Zutaten statt Rezeptzutaten, direkte Artikel pro Person oder fix) – wie js/mengen.js mengenSumme()
  */
 function plan_mengenzeilen(array $daten): array
 {
@@ -127,7 +127,7 @@ function plan_mengenzeilen(array $daten): array
         $pers = $essen['portionen'];
         foreach ($m['rezepte'] as $r) {
             $p = rezept_portionen($r, $pers);
-            foreach ($zutaten[$r['rezept_id']] ?? [] as $z) {
+            foreach (rezept_zutaten_effektiv($r, $zutaten[$r['rezept_id']] ?? []) as $z) {
                 $zeilen[] = ['mahlzeit_id' => $m['id'], 'tag' => $m['tag'], 'artikel_id' => $z['artikel_id'], 'name' => $z['name'], 'abteilung' => $z['abteilung'],
                     'menge' => menge_skaliert($z['menge'], $p, $r['portionen']), 'einheit' => $z['einheit'], 'quelle' => $r['name']];
             }

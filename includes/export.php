@@ -61,7 +61,8 @@ function export_csv(array $daten): string
         $pers = $essen['portionen'];
         $rez = array_map(static function ($r) use ($pers) {
             $p = rezept_portionen($r, $pers);
-            return $r['name'] . ($p != $pers ? ' (' . zahl_text($p) . ' Port.)' : '');
+            $zusatz = array_filter([$p != $pers ? zahl_text($p) . ' Port.' : null, ($r['zutaten'] ?? null) !== null ? 'Zutaten angepasst' : null]);
+            return $r['name'] . ($zusatz ? ' (' . implode(', ', $zusatz) . ')' : '');
         }, $m['rezepte']);
         $art = array_map(static function ($a) use ($pers) {
             $menge = $a['menge'] === null ? null : ($a['pro_person'] ? $a['menge'] * $pers : $a['menge']);

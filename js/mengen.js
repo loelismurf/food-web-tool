@@ -5,6 +5,7 @@
 // Portionen = Summe Anzahl x gruppe.faktor   (z.B. Woelfe 0.7, Pios 1.2)
 // Manuelle Portionen (mahlzeit.personen) ueberschreiben die Gruppen.
 // Rezeptzeile: zutat.menge x (rezept-Portionen ?? Portionen) / rezept.portionen
+// Zutaten: mahlzeitRezept.zutaten (fuer diesen Eintrag angepasst) ?? Zutaten des Rezepts
 // Artikel: pro_person ? menge x Portionen : menge
 
 const gesetzt = (v) => v !== null && v !== undefined && v !== '';
@@ -33,6 +34,11 @@ export function essenEffektiv(mahlzeit, tag, gruppen) {
 
 export function rezeptPersonen(mahlzeitRezept, personen) {
   return mahlzeitRezept.personen !== null && mahlzeitRezept.personen !== undefined && mahlzeitRezept.personen !== '' ? Number(mahlzeitRezept.personen) : personen;
+}
+
+/** Zutaten eines Rezepts in einem Eintrag: angepasste Liste ?? rezeptZutaten */
+export function rezeptZutatenEffektiv(mahlzeitRezept, rezeptZutaten) {
+  return Array.isArray(mahlzeitRezept.zutaten) ? mahlzeitRezept.zutaten : (rezeptZutaten || []);
 }
 
 export function mengeSkaliert(menge, personen, portionen) {
@@ -75,11 +81,13 @@ export function zahlLesen(s) {
 /**
  * Summiert alle Mengen einer Mahlzeit (Rezepte + Artikel) je Artikel und Einheit.
  * rezepte: {rezept_id: {portionen, zutaten:[{name, menge, einheit, abteilung}]}}
+ * mahlzeit.rezepte[i].zutaten (falls Liste) ersetzt die Zutaten des Rezepts
  * Rueckgabe: [{name, einheit, menge|null, abteilung, quellen:[...]}]
  */
 export function mengenSumme(mahlzeit, personen, rezepte) {
   const map = new Map();
   const add = (name, einheit, menge, abteilung, quelle) => {
+    if (!name) return;
     const k = name.toLowerCase() + '|' + (einheit || '');
     const e = map.get(k) || { name, einheit: einheit || '', menge: null, abteilung: abteilung || '', quellen: [] };
     if (menge !== null && menge !== undefined && !Number.isNaN(menge)) e.menge = (e.menge || 0) + menge;
@@ -88,9 +96,11 @@ export function mengenSumme(mahlzeit, personen, rezepte) {
   };
   for (const mr of mahlzeit.rezepte || []) {
     const r = rezepte[mr.rezept_id];
-    if (!r) continue;
+    if (!r && !Array.isArray(mr.zutaten)) continue;
     const p = rezeptPersonen(mr, personen);
-    for (const z of r.zutaten) add(z.name, z.einheit, mengeSkaliert(z.menge, p, r.portionen), z.abteilung, r.name);
+    const portionen = r ? r.portionen : mr.portionen;
+    const name = r ? r.name : mr.name;
+    for (const z of rezeptZutatenEffektiv(mr, r?.zutaten)) add(z.name, z.einheit, mengeSkaliert(z.menge, p, portionen), z.abteilung, name);
   }
   for (const a of mahlzeit.artikel || []) {
     const m = a.menge === null || a.menge === undefined || a.menge === '' ? null : Number(a.menge) * (a.pro_person ? personen : 1);

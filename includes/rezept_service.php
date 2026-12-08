@@ -51,7 +51,7 @@ function artikel_liste(): array
         $z['verwendet'] = (int) $a['verwendet'];
         $z['zuordnungen'] = (int) $a['zuordnungen'];
         return $z;
-    }, db_alle("SELECT a.*, (SELECT COUNT(*) FROM rezept_zutaten rz WHERE rz.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_artikel ma WHERE ma.artikel_id = a.id) AS verwendet,
+    }, db_alle("SELECT a.*, (SELECT COUNT(*) FROM rezept_zutaten rz WHERE rz.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_artikel ma WHERE ma.artikel_id = a.id) + (SELECT COUNT(*) FROM mahlzeit_rezept_zutaten mrz WHERE mrz.artikel_id = a.id) AS verwendet,
                        (SELECT COUNT(*) FROM artikel_produkte ap WHERE ap.artikel_id = a.id AND ap.art <> 'abgelehnt') AS zuordnungen
                 FROM artikel a ORDER BY a.name"));
 }
@@ -81,7 +81,7 @@ function artikel_speichern(array $d): array
 
 function artikel_loeschen(int $id): void
 {
-    $n = (int) db_wert('SELECT (SELECT COUNT(*) FROM rezept_zutaten WHERE artikel_id = ?) + (SELECT COUNT(*) FROM mahlzeit_artikel WHERE artikel_id = ?)', [$id, $id]);
+    $n = (int) db_wert('SELECT (SELECT COUNT(*) FROM rezept_zutaten WHERE artikel_id = ?) + (SELECT COUNT(*) FROM mahlzeit_artikel WHERE artikel_id = ?) + (SELECT COUNT(*) FROM mahlzeit_rezept_zutaten WHERE artikel_id = ?)', [$id, $id, $id]);
     if ($n > 0) { throw new AppFehler("Der Artikel wird noch {$n}× verwendet. Stattdessen mit einem anderen Artikel zusammenführen.", 409); }
     db_exec('DELETE FROM artikel WHERE id = ?', [$id]);
 }
@@ -94,6 +94,7 @@ function artikel_zusammenfuehren(int $vonId, int $nachId): void
     db_transaktion(static function () use ($vonId, $nachId) {
         db_exec('UPDATE rezept_zutaten SET artikel_id = ? WHERE artikel_id = ?', [$nachId, $vonId]);
         db_exec('UPDATE mahlzeit_artikel SET artikel_id = ? WHERE artikel_id = ?', [$nachId, $vonId]);
+        db_exec('UPDATE mahlzeit_rezept_zutaten SET artikel_id = ? WHERE artikel_id = ?', [$nachId, $vonId]);
         db_exec('UPDATE IGNORE artikel_produkte SET artikel_id = ? WHERE artikel_id = ?', [$nachId, $vonId]);
         db_exec('UPDATE artikel SET g_pro_stk = COALESCE(g_pro_stk, (SELECT g FROM (SELECT g_pro_stk AS g FROM artikel WHERE id = ?) x)) WHERE id = ?', [$vonId, $nachId]);
         db_exec('DELETE FROM artikel WHERE id = ?', [$vonId]);

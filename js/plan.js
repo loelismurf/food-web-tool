@@ -7,7 +7,7 @@ import {
   S, app, $, $$, esc, api, modal, toast, bestaetigen, spinnerBtn, klon, ncAktiv, ncVerbunden,
   dPlus, dParse, dDiff, datum, datumKurz, wochentag, zeit, zeitraum, kw, heuteIso, autocomplete, artikelAutocomplete, einheitenDatalist,
 } from './core.js';
-import { essenEffektiv, gruppenAnzahl, mengenSumme, mengeText, zahlLesen, zahlText } from './mengen.js';
+import { essenEffektiv, gruppenAnzahl, mengenSumme, mengeSkaliert, mengeText, rezeptPersonen, zahlLesen, zahlText } from './mengen.js';
 import { ncVerbinden, ordnerWaehlen } from './nc.js';
 import { kostenRendern, bestelllisteRendern } from './kosten.js';
 import { preisBadges, shopsLaden, shopPill } from './preise.js';
@@ -461,16 +461,132 @@ function mahlzeitDialog(m, tag, typId) {
   const el = dlg.el;
 
   // ---------- Rezepte
+  // Pro Rezept lassen sich die Zutaten aufklappen und nur fuer diesen Eintrag anpassen (r.zutaten = Liste).
+  // Das Rezept selbst bleibt unveraendert. Mengen gelten wie im Rezept fuer r.portionen.
+  const zutatAnzeige = (z) => z.mengeRoh ?? (z.menge ?? '');
+  const rezZutatZeile = (z, i, j) => `<div class="zeile mrz-zeile" data-ri="${i}" data-zi="${j}">
+      <input class="eingabe r" data-f="menge" value="${esc(String(zutatAnzeige(z)))}" placeholder="Menge" inputmode="decimal" ${dis}>
+      <input class="eingabe" data-f="einheit" value="${esc(z.einheit || '')}" placeholder="Einheit" list="dl-einheiten" ${dis}>
+      <input class="eingabe" data-f="name" value="${esc(z.name || '')}" placeholder="Zutat" ${dis}>
+      <input class="eingabe" data-f="notiz" value="${esc(z.notiz || '')}" placeholder="Notiz" ${dis}>
+      <span class="skaliert r" data-sk></span>
+      <button class="preis-badge" hidden tabindex="-1"></button>
+      ${nurLesen ? '<span></span>' : '<button class="mini" data-zweg title="Entfernen" tabindex="-1">×</button>'}
+    </div>`;
+  const rezZutatenInhalt = (r, i) => {
+    const rez = rezeptCache.get(r.rezept_id);
+    if (Array.isArray(r.zutaten)) {
+      return `<div class="rez-zut-hinweis unter">Nur für diesen Eintrag angepasst – das Rezept bleibt unverändert. Mengen für ${r.portionen} Portionen wie im Rezept, → = für diesen Eintrag.</div>
+        ${r.zutaten.map((z, j) => rezZutatZeile(z, i, j)).join('') || '<div class="unter leer-klein">Keine Zutaten.</div>'}
+        ${nurLesen ? '' : `<div class="zeile-flex" style="margin-top:4px"><button class="btn klein" data-zneu="${i}">+ Zutat</button>
+          <button class="btn klein" data-zreset="${i}" title="Angepasste Zutaten verwerfen">Zutaten des Rezepts verwenden</button></div>`}`;
+    }
+    if (!rez) return '<div class="unter leer-klein">Zutaten werden geladen …</div>';
+    return `<table class="mengen-tabelle rez-zut-tabelle"><tbody>${rez.zutaten.map((z) => `<tr>
+        <td class="r">${esc(mengeText(z.menge, z.einheit))}</td><td>${esc(z.name)}${z.notiz ? ` <span class="unter">${esc(z.notiz)}</span>` : ''}</td>
+        <td class="r skaliert" data-sk-rez="${i}" data-menge="${z.menge ?? ''}" data-einheit="${esc(z.einheit || '')}"></td></tr>`).join('') || '<tr><td class="unter">Keine Zutaten.</td></tr>'}</tbody></table>
+      ${nurLesen ? '' : `<button class="btn klein" data-zanpassen="${i}" style="margin-top:4px" title="Kopiert die Zutaten in diesen Eintrag – das Rezept bleibt unverändert">Zutaten für diesen Eintrag anpassen</button>`}`;
+  };
+  // Skalierte Mengen (fuer die Portionen des Eintrags) neben den Zutaten nachfuehren, ohne neu zu zeichnen
+  const skaliertAktualisieren = () => {
+    const pers = aktuellePersonen();
+    e.rezepte.forEach((r, i) => {
+      const p = rezeptPersonen(r, pers);
+      $$(`.mrz-zeile[data-ri="${i}"]`, el).forEach((zeile) => {
+        const z = r.zutaten?.[Number(zeile.dataset.zi)];
+        const m = z && !Number.isNaN(z.menge) ? mengeSkaliert(z.menge, p, r.portionen) : null;
+        const sk = $('[data-sk]', zeile);
+        sk.textContent = m === null ? '' : '→ ' + mengeText(m, z.einheit);
+        sk.title = `für ${zahlText(p)} Portionen`;
+      });
+      $$(`[data-sk-rez="${i}"]`, el).forEach((td) => {
+        const m = mengeSkaliert(td.dataset.menge === '' ? null : Number(td.dataset.menge), p, r.portionen);
+        td.textContent = m === null ? '' : '→ ' + mengeText(m, td.dataset.einheit);
+        td.title = `für ${zahlText(p)} Portionen`;
+      });
+    });
+  };
   const rezepteRendern = () => {
     const pers = aktuellePersonen();
-    $('#m-rezepte', el).innerHTML = e.rezepte.length ? e.rezepte.map((r, i) => `<div class="zeile rez-zeile">
-        <a href="#/rezepte/${r.rezept_id}/plan/${P.daten.plan.id}" target="_blank" rel="noopener" class="rez-name">${esc(r.name)}</a>
+    $('#m-rezepte', el).innerHTML = e.rezepte.length ? e.rezepte.map((r, i) => `<div class="rez-block${r.offen ? ' offen' : ''}">
+      <div class="zeile rez-zeile">
+        <button class="mini rez-auf" data-rauf="${i}" title="${r.offen ? 'Zutaten zuklappen' : 'Zutaten zeigen und für diesen Eintrag anpassen'}" aria-expanded="${r.offen ? 'true' : 'false'}">${r.offen ? '▾' : '▸'}</button>
+        <span class="rez-titel"><a href="#/rezepte/${r.rezept_id}/plan/${P.daten.plan.id}" target="_blank" rel="noopener" class="rez-name">${esc(r.name)}</a>
+          ${Array.isArray(r.zutaten) ? '<span class="pill angepasst" title="Zutaten nur für diesen Eintrag angepasst">Zutaten angepasst</span>' : ''}</span>
         <span class="unter">Rezept für ${r.portionen}</span>
         <label class="unter">für <input class="eingabe r klein-zahl" type="number" min="0" data-rp="${i}" value="${r.personen ?? ''}" placeholder="${zahlText(pers)}" ${dis}> Port.</label>
-        ${nurLesen ? '' : `<button class="mini" data-rweg="${i}" title="Entfernen">×</button>`}
-      </div>`).join('') : '<div class="unter leer-klein">Noch kein Rezept.</div>';
+        ${nurLesen ? '<span></span>' : `<button class="mini" data-rweg="${i}" title="Entfernen">×</button>`}
+      </div>
+      ${r.offen ? `<div class="rez-zutaten">${rezZutatenInhalt(r, i)}</div>` : ''}
+    </div>`).join('') : '<div class="unter leer-klein">Noch kein Rezept.</div>';
     $$('[data-rp]', el).forEach((inp) => { inp.oninput = () => { const v = inp.value.trim(); e.rezepte[Number(inp.dataset.rp)].personen = v === '' ? null : Number(v); mengenRendern(); }; });
-    $$('[data-rweg]', el).forEach((b) => { b.onclick = () => { e.rezepte.splice(Number(b.dataset.rweg), 1); rezepteRendern(); mengenRendern(); }; });
+    $$('[data-rweg]', el).forEach((b) => {
+      b.onclick = async () => {
+        const r = e.rezepte[Number(b.dataset.rweg)];
+        if (Array.isArray(r.zutaten) && !(await bestaetigen('Rezept entfernen', `«${esc(r.name)}» samt den angepassten Zutaten aus diesem Eintrag entfernen?`, 'Entfernen', 'gefahr'))) return;
+        e.rezepte.splice(Number(b.dataset.rweg), 1);
+        rezepteRendern(); mengenRendern();
+      };
+    });
+    $$('[data-rauf]', el).forEach((b) => {
+      b.onclick = async () => {
+        const r = e.rezepte[Number(b.dataset.rauf)];
+        r.offen = !r.offen;
+        rezepteRendern();
+        if (r.offen && !Array.isArray(r.zutaten) && !rezeptCache.has(r.rezept_id)) {
+          try { await rezepteVorladen([r.rezept_id]); } catch { /* bleibt «wird geladen» */ }
+          rezepteRendern();
+        }
+      };
+    });
+    $$('[data-zanpassen]', el).forEach((b) => {
+      b.onclick = () => {
+        const r = e.rezepte[Number(b.dataset.zanpassen)];
+        const rez = rezeptCache.get(r.rezept_id);
+        if (!rez) return;
+        r.portionen = rez.portionen;
+        r.zutaten = rez.zutaten.map((z) => ({ name: z.name, menge: z.menge, einheit: z.einheit || '', notiz: z.notiz || '', abteilung: z.abteilung || '' }));
+        rezepteRendern(); mengenRendern();
+      };
+    });
+    $$('[data-zreset]', el).forEach((b) => {
+      b.onclick = async () => {
+        const r = e.rezepte[Number(b.dataset.zreset)];
+        if (!(await bestaetigen('Angepasste Zutaten verwerfen', `Für «${esc(r.name)}» wieder die Zutaten des Rezepts verwenden? Die Anpassungen in diesem Eintrag gehen verloren.`, 'Verwerfen', 'gefahr'))) return;
+        r.zutaten = null;
+        try { await rezepteVorladen([r.rezept_id]); } catch { /* Vorschau fehlt halt */ }
+        rezepteRendern(); mengenRendern();
+      };
+    });
+    $$('[data-zneu]', el).forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.zneu);
+        e.rezepte[i].zutaten.push({ name: '', menge: null, einheit: '', notiz: '' });
+        rezepteRendern();
+        const z = $$(`.mrz-zeile[data-ri="${i}"]`, el).pop();
+        $('[data-f=menge]', z)?.focus();
+      };
+    });
+    if (!nurLesen) {
+      $$('.mrz-zeile', el).forEach((zeile) => {
+        const r = e.rezepte[Number(zeile.dataset.ri)];
+        const z = r.zutaten[Number(zeile.dataset.zi)];
+        const lesen = () => {
+          z.mengeRoh = $('[data-f=menge]', zeile).value;
+          z.menge = zahlLesen(z.mengeRoh);
+          z.einheit = $('[data-f=einheit]', zeile).value.trim();
+          z.name = $('[data-f=name]', zeile).value.trim();
+          z.notiz = $('[data-f=notiz]', zeile).value.trim();
+          mengenRendern();
+        };
+        $$('input', zeile).forEach((inp) => { inp.addEventListener('input', lesen); inp.addEventListener('change', lesen); });
+        artikelAutocomplete($('[data-f=name]', zeile), $('[data-f=einheit]', zeile));
+        $('[data-f=name]', zeile).addEventListener('change', () => preisBadges(el, '.mrz-zeile', P.daten.plan));
+        $('[data-zweg]', zeile).onclick = () => { r.zutaten.splice(Number(zeile.dataset.zi), 1); rezepteRendern(); mengenRendern(); };
+      });
+    }
+    skaliertAktualisieren();
+    if ($('.mrz-zeile', el)) preisBadges(el, '.mrz-zeile', P.daten.plan);
   };
   const aktuellesEssen = () => essenEffektiv({ gruppen: gruppenLesen('m-g', el), personen: $('#m-pers', el).value.trim() }, tagI, P.daten.gruppen);
   const aktuellePersonen = () => aktuellesEssen().portionen;
@@ -506,6 +622,7 @@ function mahlzeitDialog(m, tag, typId) {
     const pers = aktuellePersonen();
     const rezepte = Object.fromEntries([...rezeptCache.entries()]);
     const summe = mengenSumme({ rezepte: e.rezepte, artikel: artikelLesen(false) }, pers, rezepte);
+    skaliertAktualisieren();
     $('#m-mengen-box summary', el).textContent = `Mengenübersicht für ${zahlText(pers)} Portionen (${summe.length} Artikel)`;
     $('#m-mengen', el).innerHTML = summe.length
       ? `<table class="mengen-tabelle"><tbody>${summe.map((s) => `<tr><td class="r">${esc(mengeText(s.menge, s.einheit))}</td><td>${esc(s.name)}</td><td class="unter">${esc(s.quellen.map((q) => (q === 'direkt' ? 'Artikel' : q)).join(', '))}</td></tr>`).join('')}</tbody></table>`
@@ -521,7 +638,14 @@ function mahlzeitDialog(m, tag, typId) {
     zeit: $('#m-zeit', el).value || null,
     gruppen: gruppenLesen('m-g', el),
     notiz: $('#m-notiz', el).value.trim(),
-    rezepte: e.rezepte.map((r) => ({ rezept_id: r.rezept_id, personen: r.personen ?? null })),
+    rezepte: e.rezepte.map((r) => ({
+      rezept_id: r.rezept_id,
+      personen: r.personen ?? null,
+      zutaten: Array.isArray(r.zutaten) ? r.zutaten.filter((z) => z.name !== '').map((z) => {
+        if (streng && Number.isNaN(z.menge)) throw new Error(`Ungültige Menge bei «${z.name}» (${r.name})`);
+        return { name: z.name, menge: Number.isNaN(z.menge) ? null : z.menge, einheit: z.einheit || '', notiz: z.notiz || '' };
+      }) : null,
+    })),
     artikel: artikelLesen(streng),
   });
   const anfang = JSON.stringify(nutzdaten(false));
