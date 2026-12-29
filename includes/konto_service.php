@@ -103,6 +103,32 @@ function midata_url(string $pfad): string
     return rtrim(env('MIDATA_URL', 'https://db.scout.ch'), '/') . $pfad;
 }
 
+/**
+ * Der eine Scope für Login und Profilabfrage (MIDATA_SCOPE, Standard name). Es wird immer nur ein Scope
+ * verlangt. hitobito liefert das Profil nur mit email, name oder with_roles, und X-Scope muss dem Scope
+ * des Logins entsprechen (sonst HTTP 403). Stehen mehrere in der .env, gilt der erste passende.
+ */
+function midata_scope(): string
+{
+    $liste = preg_split('/[\s,]+/', (string) env('MIDATA_SCOPE', 'name'), -1, PREG_SPLIT_NO_EMPTY);
+    $gueltig = array_values(array_intersect($liste, ['name', 'with_roles', 'email']));
+    return $gueltig[0] ?? 'name';
+}
+
+/** Verständliche Meldung, wenn MiData Token oder Profil verweigert (ohne geheime Werte) */
+function midata_fehlertext(string $schritt, int $status, $antwort): string
+{
+    $code = is_array($antwort) && is_string($antwort['error'] ?? null) ? mb_substr($antwort['error'], 0, 80) : '';
+    $grund = match (true) {
+        $code === 'invalid_client' => 'Client-ID oder Client-Secret stimmen nicht (MIDATA_CLIENT_ID, MIDATA_CLIENT_SECRET und MIDATA_URL in der .env prüfen).',
+        $code === 'invalid_grant' => 'Der Anmeldecode ist abgelaufen oder die Redirect-URI stimmt nicht überein.',
+        str_starts_with($code, 'invalid scope') || $code === 'invalid_scope' || ($schritt === 'Profil' && $status === 403)
+            => 'Der Scope «' . midata_scope() . '» ist für diese Applikation nicht freigegeben (MIDATA_SCOPE in der .env prüfen).',
+        default => 'Unerwartete Antwort von MiData.',
+    };
+    return "Anmeldung über MiData fehlgeschlagen ({$schritt}, HTTP {$status}" . ($code !== '' ? ", {$code}" : '') . '): ' . $grund;
+}
+
 /** Diese Adresse muss in der OAuth-Applikation von MiData eingetragen sein. */
 function midata_redirect_uri(): string
 {

@@ -31,6 +31,10 @@ function zurueck(string $art, ?string $text = null): never
 set_exception_handler(static function (Throwable $e): void {
     if ($e instanceof AppFehler) { zurueck('fehler', $e->getMessage()); }
     error_log('[riko-menu] MiData: ' . $e);
+    // 42S22 = Spalte fehlt, 42S02 = Tabelle fehlt: Dateien sind neuer als die Datenbank
+    if ($e instanceof PDOException && in_array((string) $e->getCode(), ['42S22', '42S02'], true)) {
+        zurueck('fehler', 'Die Datenbank ist nicht aktuell. Ein Admin muss install.php einmal aufrufen.');
+    }
     zurueck('fehler', 'Anmeldung über MiData fehlgeschlagen' . (app_debug() ? ': ' . $e->getMessage() : '. Bitte später nochmals versuchen.'));
 });
 
@@ -48,7 +52,7 @@ if (!isset($_GET['code']) && !isset($_GET['error'])) {
         'response_type' => 'code',
         'client_id' => env('MIDATA_CLIENT_ID'),
         'redirect_uri' => midata_redirect_uri(),
-        'scope' => env('MIDATA_SCOPE', 'name'),
+        'scope' => midata_scope(),
         'state' => $_SESSION['oauth']['state'],
     ]));
     exit;
@@ -77,19 +81,23 @@ $r = http_anfrage('POST', midata_url('/oauth/token'), [
 ]);
 $token = json_decode($r['body'], true);
 if ($r['status'] !== 200 || !is_array($token) || empty($token['access_token'])) {
-    throw new RuntimeException('Token-Abruf fehlgeschlagen (HTTP ' . $r['status'] . ')');
+    $text = midata_fehlertext('Token', $r['status'], $token);
+    error_log('[riko-menu] ' . $text);
+    zurueck('fehler', $text);
 }
 
 $r = http_anfrage('GET', midata_url('/oauth/profile'), [
     'headers' => [
         'Authorization: Bearer ' . $token['access_token'],
-        'X-Scope: ' . env('MIDATA_PROFIL_SCOPE', 'name'),
+        'X-Scope: ' . midata_scope(),
         'Accept: application/json',
     ],
 ]);
 $profil = json_decode($r['body'], true);
 if ($r['status'] !== 200 || !is_array($profil) || empty($profil['id']) || !ctype_digit((string) $profil['id'])) {
-    throw new RuntimeException('Profil-Abruf fehlgeschlagen (HTTP ' . $r['status'] . ')');
+    $text = midata_fehlertext('Profil', $r['status'], $profil);
+    error_log('[riko-menu] ' . $text);
+    zurueck('fehler', $text);
 }
 
 if ($oauth['modus'] === 'verbinden') {
