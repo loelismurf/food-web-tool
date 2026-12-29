@@ -66,19 +66,21 @@ abstract class ShopModul
     /** Region fuer Plaene und Vereine ohne eigene Wahl (ihr Preis steht in shop_produkte.preis) */
     public function standard_region(): ?string { return null; }
 
-    /** Gehoert die URL zu diesem Laden? */
+    /** Gehoert die URL zu diesem Laden? Nur https (kein javascript:, kein Port, keine Zugangsdaten), siehe shop_url_sicher() */
     public function erkennt(string $url): bool
     {
+        if (!shop_url_sicher($url)) { return false; }
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
-        $basis = strtolower((string) parse_url($this->basis_url(), PHP_URL_HOST));
-        return $host !== '' && ($host === $basis || str_ends_with($host, '.' . preg_replace('/^www\./', '', $basis)));
+        $basis = preg_replace('/^www\./', '', strtolower((string) parse_url($this->basis_url(), PHP_URL_HOST)));
+        return $host === $basis || str_ends_with($host, '.' . $basis);
     }
 
     // ------------------------------------------------------------------ Crawler
     /** Ein Produkt abrufen. Wirft ShopGesperrt / ShopNichtGefunden / RuntimeException. */
     public function produkt_abrufen(string $nummer, ?string $url = null): array
     {
-        $url = $url ?: $this->produkt_url($nummer);
+        // Gespeicherte Adresse nur verwenden, wenn sie zum Laden gehoert (sonst wuerde der Server fremde Adressen abrufen)
+        $url = $url && $this->erkennt($url) ? $url : $this->produkt_url($nummer);
         $html = $this->seite_holen($url);
         $treffer = null;
         foreach ($this->html_parsen($html, $url) as $p) {
@@ -217,6 +219,7 @@ abstract class ShopModul
      */
     protected function seite_holen(string $url, ?string $post = null): string
     {
+        if (!$this->erkennt($url)) { throw new RuntimeException('Diese Adresse gehört nicht zu ' . $this->name()); }
         if (!shop_robots_erlaubt($url)) {
             throw new ShopGesperrt('robots.txt des Ladens erlaubt diesen Abruf nicht');
         }
@@ -306,7 +309,9 @@ abstract class ShopModul
     {
         $name = shop_text((string) ($ld['name'] ?? ''), 250);
         if ($name === '') { return null; }
-        $url = is_string($ld['url'] ?? null) && $ld['url'] !== '' ? $ld['url'] : $seitenUrl;
+        $url = is_string($ld['url'] ?? null) ? $ld['url'] : '';
+        if (preg_match('#^(/|http://)#i', $url)) { $url = shop_url_absolut($url, $this->basis_url()); }
+        if (!$this->erkennt($url)) { $url = $seitenUrl; } // fremde Adressen und javascript:-Links nicht uebernehmen
         $nr = $this->nummer_aus_url($url) ?? $this->nummer_aus_url($seitenUrl);
         if ($nr === null) { return null; }
         $angebot = $ld['offers'] ?? [];
@@ -326,6 +331,7 @@ abstract class ShopModul
     /** Produktkachel einer Listenseite (Link + sichtbarer Text, Teile mit « | » getrennt) */
     protected function produkt_aus_kachel(string $href, string $text, string $label = ''): ?array
     {
+        $href = preg_replace('#^http://#i', 'https://', $href);
         $nr = $this->nummer_aus_url($href);
         if ($nr === null) { return null; }
         $preis = shop_preis_aus_text($text);
@@ -388,6 +394,23 @@ function shop_header_mischen(array $standard, array $eigene): array
     return array_merge(array_values(array_filter($standard, static fn ($h) => !in_array($name($h), $belegt, true))), $eigene);
 }
 
+/** Adresse, die die App bei einem Laden abruft oder verlinkt: https, Standardport, ohne Zugangsdaten und Sonderzeichen */
+function shop_url_sicher(string $url): bool
+{
+    if (preg_match('/[\x00-\x20\x7f\\\\]/', $url)) { return false; }
+    $t = parse_url($url);
+    return is_array($t) && strtolower($t['scheme'] ?? '') === 'https' && ($t['host'] ?? '') !== ''
+        && !isset($t['user']) && !isset($t['pass']) && ($t['port'] ?? 443) === 443;
+}
+
+/** Bleibt eine Weiterleitung beim selben Laden (gleiche Domain oder Unterdomain)? */
+function shop_gleiche_domain(string $von, string $nach): bool
+{
+    $basis = preg_replace('/^www\./', '', strtolower((string) parse_url($von, PHP_URL_HOST)));
+    $host = strtolower((string) parse_url($nach, PHP_URL_HOST));
+    return $basis !== '' && ($host === $basis || str_ends_with($host, '.' . $basis));
+}
+
 /** GET mit ehrlichem User-Agent. -> ['status', 'body', 'header'] */
 function shop_http_get(string $url, array $header = []): array
 {
@@ -395,12 +418,29 @@ function shop_http_get(string $url, array $header = []): array
 }
 
 /**
- * GET (oder POST, wenn $post gesetzt ist) mit ehrlichem User-Agent.
+ * GET (oder POST, wenn $post gesetzt ist) mit ehrlichem User-Agent. Folgt hoechstens 3 Weiterleitungen und nur
+ * innerhalb derselben Domain (kein Umweg auf fremde oder interne Adressen).
  * -> ['status', 'body', 'header' => [name klein => wert]]
  */
 function shop_http_anfrage(string $url, array $header = [], ?string $post = null): array
 {
-    if (!preg_match('#^https://#i', $url)) { throw new RuntimeException('Nur https-Adressen'); }
+    $start = $url;
+    for ($hop = 0; ; $hop++) {
+        $r = shop_http_einzeln($url, $header, $post);
+        $ziel = $r['header']['location'] ?? '';
+        if (!in_array($r['status'], [301, 302, 303, 307, 308], true) || $ziel === '') { return $r; }
+        if ($hop >= 3) { throw new RuntimeException('Zu viele Weiterleitungen'); }
+        $ziel = str_starts_with($ziel, '//') ? 'https:' . $ziel : shop_url_absolut($ziel, $url);
+        if (!shop_url_sicher($ziel) || !shop_gleiche_domain($start, $ziel)) { throw new RuntimeException('Weiterleitung auf eine fremde Adresse'); }
+        if ($r['status'] < 307) { $post = null; } // wie im Browser: 301-303 gehen als GET weiter
+        $url = $ziel;
+    }
+}
+
+/** Ein einzelner Abruf ohne Weiterleitungen */
+function shop_http_einzeln(string $url, array $header, ?string $post): array
+{
+    if (!shop_url_sicher($url)) { throw new RuntimeException('Nur https-Adressen'); }
     $antwortHeader = [];
     $ch = curl_init($url);
     if ($post !== null) {
@@ -414,10 +454,8 @@ function shop_http_anfrage(string $url, array $header = [], ?string $post = null
             return strlen($zeile);
         },
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
-        CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
         CURLOPT_TIMEOUT => 25,
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_ENCODING => '',
@@ -543,7 +581,7 @@ function shop_html_kacheln(string $html, string $basisUrl): array
 
 function shop_url_absolut(string $href, string $basis): string
 {
-    if (preg_match('#^https?://#i', $href)) { return $href; }
+    if (preg_match('#^https?://#i', $href)) { return preg_replace('#^http://#i', 'https://', $href); }
     $b = parse_url($basis);
     $root = ($b['scheme'] ?? 'https') . '://' . ($b['host'] ?? '');
     return str_starts_with($href, '/') ? $root . $href : $root . '/' . ltrim($href, './');

@@ -36,6 +36,12 @@ function passwort_pruefen($wert): string
     return $pw;
 }
 
+/** Neues Passwort speichern. Beendet alle Sitzungen des Kontos (users.sitzung_version, siehe aktueller_user()). */
+function passwort_setzen(int $userId, string $passwort): void
+{
+    db_exec('UPDATE users SET password_hash = ?, sitzung_version = sitzung_version + 1 WHERE id = ?', [password_hash($passwort, PASSWORD_DEFAULT), $userId]);
+}
+
 function email_pruefen($wert, bool $pflicht = false): ?string
 {
     $email = text_feld($wert, 255, $pflicht, 'E-Mail');

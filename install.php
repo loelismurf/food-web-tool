@@ -165,6 +165,20 @@ if ($ok) {
             db()->exec("ALTER TABLE users ADD COLUMN herkunft VARCHAR(12) NOT NULL DEFAULT 'admin' AFTER midata_id");
             $meldungen[] = ['ok', 'Migration: Spalte users.herkunft angelegt'];
         }
+        // Dez 2026: Zaehler, der bei jedem Passwortwechsel steigt und damit alle anderen Sitzungen beendet
+        if (spalte_fehlt('users', 'sitzung_version')) {
+            db()->exec('ALTER TABLE users ADD COLUMN sitzung_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER password_hash');
+            $meldungen[] = ['ok', 'Migration: Spalte users.sitzung_version angelegt'];
+        }
+        // Dez 2026: Organisation, in der das Konto angelegt wurde. Nur deren Admins duerfen sein Passwort setzen.
+        // Bestehende, von Admins angelegte Konten mit genau einer Organisation behalten diese Verwaltung.
+        if (spalte_fehlt('users', 'konto_org_id')) {
+            db()->exec('ALTER TABLE users ADD COLUMN konto_org_id INT UNSIGNED NULL AFTER herkunft,
+                        ADD CONSTRAINT fk_users_konto_org FOREIGN KEY (konto_org_id) REFERENCES organisationen(id) ON DELETE SET NULL');
+            db_exec("UPDATE users u SET konto_org_id = (SELECT MIN(om.org_id) FROM org_mitglieder om WHERE om.user_id = u.id)
+                     WHERE u.herkunft = 'admin' AND (SELECT COUNT(*) FROM org_mitglieder om WHERE om.user_id = u.id) = 1");
+            $meldungen[] = ['ok', 'Migration: Spalte users.konto_org_id angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];

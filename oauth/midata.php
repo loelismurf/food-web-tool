@@ -108,7 +108,5 @@ if ($oauth['modus'] === 'verbinden') {
 }
 
 $konto = midata_konto_fuer_login($profil);
-session_regenerate_id(true);
-$_SESSION['user_id'] = $konto['id'];
-$_SESSION['csrf'] = bin2hex(random_bytes(32));
+sitzung_anmelden($konto['id']);
 zurueck('ok', $konto['neu'] ? 'Willkommen! Dein Konto wurde mit MiData angelegt.' : null);

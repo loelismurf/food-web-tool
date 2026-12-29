@@ -167,7 +167,7 @@ function produkt_zeile(array $p): array
         'nummer' => $p['nummer'],
         'name' => $p['name'],
         'marke' => $p['marke'],
-        'url' => $p['url'],
+        'url' => $p['url'] !== null && preg_match('#^https://#i', $p['url']) ? $p['url'] : null, // nie andere Schemas (javascript:) verlinken
         'packung_menge' => $p['packung_menge'] === null ? null : (float) $p['packung_menge'],
         'packung_einheit' => $p['packung_einheit'],
         'preis' => $p['preis'] === null ? null : (float) $p['preis'],
@@ -282,7 +282,12 @@ function produkt_manuell_speichern(array $d): array
         $alt = produkt_laden($id);
         $nummer = $alt['nummer'];
         $shop = $alt['shop'];
-    } else {
+    }
+    // Adressen von Laeden ruft der Crawler ab: nur Adressen dieses Ladens. «Eigener Laden» wird nie abgerufen.
+    if ($url !== null && shop_modul($shop)->kann_abrufen() && !shop_modul($shop)->erkennt($url)) {
+        throw new AppFehler('Diese Adresse gehört nicht zu ' . shop_modul($shop)->name() . '. Für andere Läden «Eigener Laden» wählen.');
+    }
+    if (!$id) {
         $nummer = trim((string) ($d['nummer'] ?? ''));
         if ($nummer === '' && $url !== null) { $nummer = (string) shop_modul($shop)->nummer_aus_url($url); }
         if ($nummer === '') { $nummer = 'M' . strtoupper(bin2hex(random_bytes(5))); }
@@ -313,7 +318,7 @@ function produkt_loeschen(int $id): void
  */
 function produkt_aus_url(string $url, ?string $nameFallback = null): array
 {
-    $url = trim($url);
+    $url = preg_replace('#^http://#i', 'https://', trim($url));
     $m = shop_fuer_url($url);
     if (!$m) { throw new AppFehler('Diese Adresse gehört zu keinem bekannten Laden (Coop, Migros, Aldi)'); }
     $nr = $m->nummer_aus_url($url);

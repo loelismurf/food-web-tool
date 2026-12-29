@@ -5,7 +5,7 @@
  * POST ?aktion=login          {username, passwort}
  * POST ?aktion=registrieren   {username, name, email, passwort, website (Honigtopf, leer)}  -> angemeldet
  * POST ?aktion=logout
- * POST ?aktion=passwort       {alt, neu}   (alt entfällt, wenn das Konto noch kein Passwort hat)
+ * POST ?aktion=passwort       {alt, neu}   (alt entfällt, wenn das Konto noch kein Passwort hat); beendet alle anderen Sitzungen
  * POST ?aktion=profil         {name, email}
  * POST ?aktion=midata_trennen
  *
@@ -24,12 +24,9 @@ function user_oeffentlich(array $u): array
         'midata' => $u['midata_id'] !== null, 'hat_passwort' => $u['hat_passwort'], 'freigeschaltet' => user_freigeschaltet($u)];
 }
 
-/** Session nach erfolgreicher Anmeldung (neue Session-ID gegen Session Fixation) */
 function anmelden(int $userId): void
 {
-    session_regenerate_id(true);
-    $_SESSION['user_id'] = $userId;
-    $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    sitzung_anmelden($userId);
     db_exec('UPDATE users SET last_login = ? WHERE id = ?', [jetzt(), $userId]);
 }
 
@@ -71,15 +68,18 @@ if ($aktion === 'login') {
     $e = eingabe();
     $name = trim((string) ($e['username'] ?? ''));
     $pw = (string) ($e['passwort'] ?? '');
-    $schluessel = 'u:' . mb_strtolower($name) . '|ip:' . ($_SERVER['REMOTE_ADDR'] ?? '');
-    if (login_gesperrt($schluessel)) { fehler('Zu viele Fehlversuche. Bitte in ' . LOGIN_FENSTER_MIN . ' Minuten erneut versuchen.', 429); }
+    // Zwei Bremsen: pro Benutzername + IP und pro IP (gegen Durchprobieren vieler Benutzernamen)
+    $schluessel = 'u:' . mb_substr(mb_strtolower($name), 0, 100) . '|ip:' . anfrage_ip();
+    $schluesselIp = 'login|ip:' . anfrage_ip();
+    if (login_gesperrt($schluessel) || login_gesperrt($schluesselIp, LOGIN_MAX_PRO_IP)) { fehler('Zu viele Fehlversuche. Bitte in ' . LOGIN_FENSTER_MIN . ' Minuten erneut versuchen.', 429); }
     $u = $name !== '' ? db_eins('SELECT * FROM users WHERE username = ?', [$name]) : null;
     if (!$u || !password_verify($pw, $u['password_hash'])) {
         login_fehlschlag($schluessel);
+        login_fehlschlag($schluesselIp);
         fehler('Benutzername oder Passwort falsch', 401);
     }
     if (!(int) $u['aktiv']) { fehler('Dieses Konto ist deaktiviert', 403); }
-    login_erfolg($schluessel);
+    login_erfolg($schluessel); // die Bremse pro IP bleibt, sonst setzt sie ein eigenes Konto zurueck
     if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
         db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pw, PASSWORD_DEFAULT), $u['id']]);
     }
@@ -94,7 +94,7 @@ if ($aktion === 'registrieren') {
     $e = eingabe();
     // Honigtopf: das Feld ist für Menschen unsichtbar, Bots füllen es aus
     if (trim((string) ($e['website'] ?? '')) !== '') { fehler('Registrierung fehlgeschlagen', 400); }
-    $id = konto_registrieren($e, (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+    $id = konto_registrieren($e, anfrage_ip());
     anmelden($id);
     json_antwort(['ok' => true]);
 }
@@ -116,7 +116,8 @@ if ($aktion === 'passwort') {
     // Konten nur mit MiData haben noch kein Passwort und legen eines ohne altes fest
     if ($row['password_hash'] !== '' && !password_verify((string) ($e['alt'] ?? ''), $row['password_hash'])) { fehler('Aktuelles Passwort ist falsch'); }
     $neu = passwort_pruefen($e['neu'] ?? '');
-    db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($neu, PASSWORD_DEFAULT), $u['id']]);
+    passwort_setzen($u['id'], $neu);
+    sitzung_behalten($u['id']);
     json_antwort(['ok' => true]);
 }
 

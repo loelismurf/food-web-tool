@@ -24,6 +24,10 @@ Options -Indexes
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "same-origin"
     Header always set X-Frame-Options "SAMEORIGIN"
+    # Nur eigene Scripts, keine Inline-Scripts. Inline-Styles braucht das Frontend (Farben der Kategorien usw.),
+    # Bilder von https wegen der Rezeptvorschau. Gleiche Regel als <meta> in index.html (falls der Webserver
+    # HTML-Dateien an .htaccess vorbei ausliefert) - immer beide anpassen.
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'"
     <FilesMatch "\.(js|css|html)$">
         Header set Cache-Control "no-cache"
     </FilesMatch>

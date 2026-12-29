@@ -55,7 +55,7 @@ if ($aktion === 'user_speichern') {
     $id = db_transaktion(static function () use ($id, $username, $name, $email, $role, $aktiv, $pw, $orgs) {
         if ($id) {
             db_exec('UPDATE users SET username = ?, display_name = ?, email = ?, role = ?, aktiv = ? WHERE id = ?', [$username, $name, $email, $role, $aktiv, $id]);
-            if ($pw !== '') { db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pw, PASSWORD_DEFAULT), $id]); }
+            if ($pw !== '') { passwort_setzen($id, $pw); }
         } else {
             db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, created_at) VALUES (?,?,?,?,?,?,?)',
                 [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, $role, $aktiv, jetzt()]);
@@ -67,6 +67,8 @@ if ($aktion === 'user_speichern') {
             foreach ($orgs as $oid => $rolle) {
                 db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$oid, $id, $rolle, jetzt()]);
             }
+            // Vom Admin angelegtes Konto mit genau einer Organisation: deren Admins duerfen es verwalten
+            if (count($orgs) === 1) { db_exec("UPDATE users SET konto_org_id = ? WHERE id = ? AND konto_org_id IS NULL AND herkunft = 'admin'", [array_key_first($orgs), $id]); }
             foreach ($betroffen as $oid) {
                 if (!db_wert("SELECT 1 FROM org_mitglieder WHERE org_id = ? AND rolle = 'admin'", [$oid])) {
                     throw new AppFehler('«' . db_wert('SELECT name FROM organisationen WHERE id = ?', [$oid]) . '» hätte danach keinen Admin mehr');
@@ -75,6 +77,7 @@ if ($aktion === 'user_speichern') {
         }
         return $id;
     });
+    if ($pw !== '') { sitzung_behalten($id); } // eigenes Passwort geaendert: angemeldet bleiben
     verlauf(null, $admin['id'], 'user_gespeichert', ['id' => $id, 'username' => $username]);
     json_antwort(['ok' => true, 'id' => $id]);
 }

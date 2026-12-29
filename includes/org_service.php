@@ -47,12 +47,14 @@ function org_admin_ids(array $user): array
     return array_map('intval', array_column(db_alle("SELECT org_id FROM org_mitglieder WHERE user_id = ? AND rolle = 'admin'", [$user['id']]), 'org_id'));
 }
 
-function org_mitglieder_liste(int $orgId): array
+/** Mitglieder; verwaltbar = $user darf Passwort, Status und Name des Kontos aendern */
+function org_mitglieder_liste(int $orgId, array $user): array
 {
     return array_map(static fn ($m) => [
         'user_id' => (int) $m['id'], 'username' => $m['username'], 'name' => $m['display_name'] ?: $m['username'], 'email' => $m['email'],
         'rolle' => $m['rolle'], 'aktiv' => (bool) $m['aktiv'], 'systemadmin' => $m['role'] === 'admin', 'last_login' => $m['last_login'],
         'plaene' => (int) $m['plaene'], 'andere_orgs' => (int) $m['andere_orgs'],
+        'verwaltbar' => konto_verwaltbar($user, (int) $m['id']),
     ], db_alle('SELECT u.id, u.username, u.display_name, u.email, u.role, u.aktiv, u.last_login, om.rolle,
                        (SELECT COUNT(*) FROM plan_mitglieder pm JOIN plaene p ON p.id = pm.plan_id WHERE pm.user_id = u.id AND p.org_id = om.org_id) AS plaene,
                        (SELECT COUNT(*) FROM org_mitglieder x WHERE x.user_id = u.id AND x.org_id <> om.org_id) AS andere_orgs
@@ -67,7 +69,7 @@ function org_laden(int $orgId, array $user): array
     return [
         'org' => ['id' => $org['id'], 'name' => $org['name'], 'laden' => $org['laden'], 'migros_region' => $org['migros_region'] ?? null, 'created_at' => $org['created_at']],
         'rolle' => $org['rolle'],
-        'mitglieder' => $admin ? org_mitglieder_liste($orgId) : array_map(static fn ($m) => array_intersect_key($m, array_flip(['user_id', 'name', 'username', 'rolle'])), org_mitglieder_liste($orgId)),
+        'mitglieder' => $admin ? org_mitglieder_liste($orgId, $user) : array_map(static fn ($m) => array_intersect_key($m, array_flip(['user_id', 'name', 'username', 'rolle'])), org_mitglieder_liste($orgId, $user)),
         'plaene' => array_map(static fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name'], 'start_datum' => $p['start_datum'], 'end_datum' => $p['end_datum']],
             db_alle('SELECT id, name, start_datum, end_datum FROM plaene WHERE org_id = ? ORDER BY start_datum DESC', [$orgId])),
     ];
@@ -120,14 +122,20 @@ function org_mindestens_ein_admin(int $orgId): void
     }
 }
 
-/** Bestehende Person per Benutzername (oder user_id) aufnehmen bzw. Rolle aendern */
+/**
+ * Bestehende Person per Benutzername aufnehmen oder per user_id die Rolle eines Mitglieds aendern.
+ * Aufnehmen per user_id geht nur fuer Systemadmins: Sonst liessen sich ueber die fortlaufenden IDs
+ * Namen und E-Mail-Adressen aller Konten auslesen.
+ */
 function org_mitglied_speichern(array $org, array $user, array $d): array
 {
     $rolle = (string) ($d['rolle'] ?? 'mitglied');
     if (!in_array($rolle, ORG_ROLLEN, true)) { throw new AppFehler('Ungültige Rolle'); }
     if (!empty($d['user_id'])) {
         $uid = (int) $d['user_id'];
-        if (!db_wert('SELECT 1 FROM users WHERE id = ?', [$uid])) { throw new AppFehler('Benutzer nicht gefunden', 404); }
+        $bekannt = ist_admin($user) ? db_wert('SELECT 1 FROM users WHERE id = ?', [$uid])
+            : db_wert('SELECT 1 FROM org_mitglieder WHERE org_id = ? AND user_id = ?', [$org['id'], $uid]);
+        if (!$bekannt) { throw new AppFehler('Benutzer nicht gefunden', 404); }
     } else {
         $name = trim((string) ($d['username'] ?? ''));
         $uid = (int) db_wert('SELECT id FROM users WHERE username = ?', [$name]);
@@ -138,7 +146,7 @@ function org_mitglied_speichern(array $org, array $user, array $d): array
         org_mindestens_ein_admin($org['id']);
         verlauf(null, $user['id'], 'org_mitglied', ['org' => $org['id'], 'user_id' => $uid, 'rolle' => $rolle]);
     });
-    return org_mitglieder_liste($org['id']);
+    return org_mitglieder_liste($org['id'], $user);
 }
 
 function org_mitglied_entfernen(array $org, array $user, int $uid): array
@@ -148,7 +156,7 @@ function org_mitglied_entfernen(array $org, array $user, int $uid): array
         org_mindestens_ein_admin($org['id']);
         verlauf(null, $user['id'], 'org_mitglied_entfernt', ['org' => $org['id'], 'user_id' => $uid]);
     });
-    return org_mitglieder_liste($org['id']);
+    return org_mitglieder_liste($org['id'], $user);
 }
 
 /** Neues lokales Konto direkt in der Organisation anlegen */
@@ -166,37 +174,42 @@ function org_konto_anlegen(array $org, array $user, array $d): array
         throw new AppFehler('Dieser Benutzername ist bereits vergeben. Bestehende Konten über «Mitglied hinzufügen» aufnehmen.', 409);
     }
     db_transaktion(static function () use ($org, $user, $username, $name, $email, $pw, $rolle) {
-        db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, created_at) VALUES (?,?,?,?,?,1,?)',
-            [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, 'user', jetzt()]);
+        db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, konto_org_id, created_at) VALUES (?,?,?,?,?,1,?,?)',
+            [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, 'user', $org['id'], jetzt()]);
         $uid = db_id();
         db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$org['id'], $uid, $rolle, jetzt()]);
         verlauf(null, $user['id'], 'org_konto_angelegt', ['org' => $org['id'], 'user_id' => $uid, 'username' => $username]);
     });
-    return org_mitglieder_liste($org['id']);
+    return org_mitglieder_liste($org['id'], $user);
 }
 
 /**
- * Darf $user das Konto $uid verwalten (Passwort, aktiv)? Systemadmins immer. Org-Admins nur fuer Konten,
- * die ausschliesslich in Organisationen sind, in denen sie selbst Admin sind (und keine Systemadmins).
+ * Darf $user das Konto $uid verwalten (Passwort, aktiv, Name)? Systemadmins immer. Org-Admins nur fuer Konten,
+ * die in einer ihrer Organisationen angelegt wurden (users.konto_org_id) und ausschliesslich in Organisationen
+ * sind, in denen sie selbst Admin sind (und keine Systemadmins). Selbst erstellte Konten (Registrierung, MiData)
+ * gehoeren der Person: Wer sie aufnimmt, darf ihr Passwort nicht setzen, sonst liessen sie sich uebernehmen.
  */
 function konto_verwaltbar(array $user, int $uid): bool
 {
     if (ist_admin($user)) { return true; }
     if ($uid === (int) $user['id']) { return false; }
-    if (db_wert("SELECT 1 FROM users WHERE id = ? AND role = 'admin'", [$uid])) { return false; }
+    $konto = db_eins('SELECT role, konto_org_id FROM users WHERE id = ?', [$uid]);
+    $eigene = org_admin_ids($user);
+    if (!$konto || $konto['role'] === 'admin' || !in_array((int) $konto['konto_org_id'], $eigene, true)) { return false; }
     $orgs = array_map('intval', array_column(db_alle('SELECT org_id FROM org_mitglieder WHERE user_id = ?', [$uid]), 'org_id'));
-    return $orgs && !array_diff($orgs, org_admin_ids($user));
+    return $orgs && !array_diff($orgs, $eigene);
 }
 
 function org_konto_bearbeiten(array $org, array $user, int $uid, array $d): array
 {
     if (!db_wert('SELECT 1 FROM org_mitglieder WHERE org_id = ? AND user_id = ?', [$org['id'], $uid])) { throw new AppFehler('Die Person ist nicht in dieser Organisation', 404); }
     if (!konto_verwaltbar($user, $uid)) {
-        throw new AppFehler('Dieses Konto gehört auch zu einer anderen Organisation. Passwort und Status ändert ein Systemadmin.', 403);
+        throw new AppFehler('Dieses Konto hat die Person selbst erstellt, oder es gehört auch zu einer anderen Organisation. Passwort und Status ändert die Person selbst oder ein Systemadmin.', 403);
     }
     if (array_key_exists('passwort', $d) && (string) $d['passwort'] !== '') {
         if (mb_strlen((string) $d['passwort']) < 10) { throw new AppFehler('Das Passwort braucht mindestens 10 Zeichen'); }
-        db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash((string) $d['passwort'], PASSWORD_DEFAULT), $uid]);
+        passwort_setzen($uid, (string) $d['passwort']);
+        sitzung_behalten($uid);
     }
     if (array_key_exists('aktiv', $d)) {
         db_exec('UPDATE users SET aktiv = ? WHERE id = ?', [empty($d['aktiv']) ? 0 : 1, $uid]);
@@ -205,5 +218,5 @@ function org_konto_bearbeiten(array $org, array $user, int $uid, array $d): arra
         db_exec('UPDATE users SET display_name = ? WHERE id = ?', [text_feld($d['name'], 200, true, 'Name'), $uid]);
     }
     verlauf(null, $user['id'], 'org_konto_bearbeitet', ['org' => $org['id'], 'user_id' => $uid]);
-    return org_mitglieder_liste($org['id']);
+    return org_mitglieder_liste($org['id'], $user);
 }

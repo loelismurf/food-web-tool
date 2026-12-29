@@ -60,6 +60,8 @@ export function webRezeptDialog({ q = '', titel = 'Rezept aus dem Web', knopf = 
     ],
   });
   const el = dlg.el;
+  // Bilder, die nicht laden, ausblenden (kein onerror-Attribut: die Content-Security-Policy verbietet Inline-Scripts)
+  el.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
   const knopfSpeichern = $('[data-k="1"]', el);
   const knopfZurueck = $('[data-k="l0"]', el);
   const sucheEl = $('#wr-q', el);
@@ -106,7 +108,7 @@ export function webRezeptDialog({ q = '', titel = 'Rezept aus dem Web', knopf = 
     if (meldung) { ziel.innerHTML = `<div class="unter leer-klein">${meldung}</div>`; return; }
     ziel.innerHTML = treffer.length ? `<div class="wr-liste">${treffer.map((t, i) => `
       <div class="wr-karte" data-i="${i}" tabindex="0" role="button">
-        <span class="wr-bild q-${esc(t.quelle)}">${t.bild ? `<img src="${esc(t.bild)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<i>${esc(t.titel.slice(0, 1))}</i></span>
+        <span class="wr-bild q-${esc(t.quelle)}">${t.bild ? `<img src="${esc(t.bild)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<i>${esc(t.titel.slice(0, 1))}</i></span>
         <span class="wr-text"><b>${esc(t.titel)}</b>
           <span class="wr-meta"><span class="wr-q q-${esc(t.quelle)}">${esc(t.quelle_name)}</span>${t.rezept_id ? '<span class="pill schreiben">schon in der Sammlung</span>' : ''}</span></span>
         <a class="wr-extern" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer" title="Auf ${esc(t.quelle_name)} öffnen">↗</a>
@@ -232,7 +234,7 @@ export function webRezeptDialog({ q = '', titel = 'Rezept aus dem Web', knopf = 
     knopfSpeichern.disabled = false;
     ziel.innerHTML = `
       <div class="wv-kopf">
-        ${r.bild ? `<img class="wv-bild" src="${esc(r.bild)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+        ${r.bild ? `<img class="wv-bild" src="${esc(r.bild)}" alt="" referrerpolicy="no-referrer">` : ''}
         <div class="wv-kopf-text">
           <div class="feld"><label>Name</label><input class="eingabe" id="wv-name" value="${esc(r.name)}"></div>
           <div class="unter">Quelle: <a href="${esc(r.quelle)}" target="_blank" rel="noopener noreferrer">${esc(r.quelle_name)} ↗</a></div>

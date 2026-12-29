@@ -116,15 +116,15 @@ export async function zeigeOrg(id, neuLaden) {
 }
 
 function kontoDialog(orgId, m) {
-  const fremd = m.andere_orgs > 0 || m.systemadmin;
   const dlg = modal({
     titel: esc(m.name),
-    inhalt: fremd && !istAdmin()
-      ? '<p class="unter">Dieses Konto gehört auch zu einer anderen Organisation (oder ist Systemadmin). Passwort und Status ändert ein Systemadmin.</p>'
+    inhalt: !m.verwaltbar
+      ? `<p class="unter">${m.systemadmin ? 'Dieses Konto ist Systemadmin.' : m.andere_orgs > 0 ? 'Dieses Konto gehört auch zu einer anderen Organisation.' : 'Dieses Konto wurde nicht in deiner Organisation angelegt (z.B. selbst registriert oder über MiData).'}
+        Name und Passwort ändert die Person selbst im Benutzermenü. Hat sie das Passwort vergessen, hilft ein Systemadmin.</p>`
       : `<div class="feld"><label>Name</label><input class="eingabe" id="kd-name" value="${esc(m.name)}"></div>
         <div class="feld"><label>Neues Passwort (leer = unverändert)</label><div class="zeile-flex"><input class="eingabe" id="kd-pw" type="text" autocomplete="new-password" style="flex:1"><button class="btn" id="kd-gen" type="button">Erzeugen</button></div></div>
         <label class="check"><input type="checkbox" id="kd-aktiv" ${m.aktiv ? 'checked' : ''}> Konto aktiv (deaktivierte Konten können sich nicht anmelden)</label>`,
-    knoepfe: fremd && !istAdmin() ? [{ text: 'Schliessen', wert: null }] : [
+    knoepfe: !m.verwaltbar ? [{ text: 'Schliessen', wert: null }] : [
       { text: 'Abbrechen', wert: null },
       { text: 'Speichern', klasse: 'primaer', aktion: async (el) => api(`api/org.php?aktion=konto&id=${orgId}`, { body: { user_id: m.user_id, name: $('#kd-name', el).value, passwort: $('#kd-pw', el).value, aktiv: $('#kd-aktiv', el).checked } }) },
     ],

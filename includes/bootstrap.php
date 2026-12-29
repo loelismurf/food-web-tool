@@ -95,6 +95,11 @@ if (!defined('KEIN_JSON_FEHLERHANDLER')) {
             http_response_code(500);
             header('Content-Type: application/json; charset=utf-8');
         }
+        // 42S22 = Spalte fehlt, 42S02 = Tabelle fehlt: Dateien sind neuer als die Datenbank
+        if (!app_debug() && $e instanceof PDOException && in_array((string) $e->getCode(), ['42S22', '42S02'], true)) {
+            echo json_encode(['fehler' => 'Die Datenbank ist nicht aktuell. Ein Admin muss install.php einmal aufrufen.'], JSON_UNESCAPED_UNICODE);
+            return;
+        }
         echo json_encode(['fehler' => app_debug() ? $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine() : 'Interner Fehler'], JSON_UNESCAPED_UNICODE);
     });
 }
@@ -228,6 +233,28 @@ function session_starten(): void
     session_start();
 }
 
+/** Session nach erfolgreicher Anmeldung (neue Session-ID gegen Session Fixation) */
+function sitzung_anmelden(int $userId): void
+{
+    session_regenerate_id(true);
+    $_SESSION['user_id'] = $userId;
+    $_SESSION['sv'] = (int) db_wert('SELECT sitzung_version FROM users WHERE id = ?', [$userId]);
+    $_SESSION['csrf'] = bin2hex(random_bytes(32));
+}
+
+/**
+ * Nach passwort_setzen(): Ist $userId die angemeldete Person, bleibt diese Sitzung gueltig (mit neuer Session-ID).
+ * Alle anderen Sitzungen des Kontos sind durch die neue sitzung_version beendet.
+ */
+function sitzung_behalten(int $userId): void
+{
+    if ((int) ($_SESSION['user_id'] ?? 0) !== $userId) { return; }
+    session_starten();
+    session_regenerate_id(true);
+    $_SESSION['sv'] = (int) db_wert('SELECT sitzung_version FROM users WHERE id = ?', [$userId]);
+    session_freigeben();
+}
+
 /** Session-Sperre frueh freigeben (parallele Requests blockieren sich sonst). */
 function session_freigeben(): void
 {
@@ -265,10 +292,12 @@ function aktueller_user(): ?array
     if ($user !== false) { return $user; }
     session_starten();
     $id = (int) ($_SESSION['user_id'] ?? 0);
-    $user = $id ? db_eins("SELECT id, username, display_name, email, role, aktiv, midata_id, herkunft, password_hash <> '' AS hat_passwort,
+    $user = $id ? db_eins("SELECT id, username, display_name, email, role, aktiv, midata_id, herkunft, sitzung_version, password_hash <> '' AS hat_passwort,
                                   EXISTS (SELECT 1 FROM org_mitglieder om WHERE om.user_id = users.id) AS hat_org
                            FROM users WHERE id = ?", [$id]) : null;
     if ($user && !(int) $user['aktiv']) { $user = null; }
+    // Passwort seit dem Login geaendert: Sitzung ist beendet (Sitzungen von frueher ohne 'sv' gelten als Version 1)
+    if ($user && (int) $user['sitzung_version'] !== (int) ($_SESSION['sv'] ?? 1)) { $user = null; }
     if ($user) {
         $user['id'] = (int) $user['id'];
         $user['midata_id'] = $user['midata_id'] === null ? null : (int) $user['midata_id'];
@@ -327,13 +356,24 @@ function verlauf(?int $planId, ?int $userId, string $aktion, $details = null): v
 
 // ---------------------------------------------------------------- Login-Bremse
 const LOGIN_MAX_VERSUCHE = 8;
+const LOGIN_MAX_PRO_IP = 40; // ueber alle Benutzernamen; grosszuegig, weil sich ein Lager oft eine Adresse teilt
 const LOGIN_FENSTER_MIN = 15;
 
-function login_gesperrt(string $schluessel): bool
+/** Adresse der Anfrage fuer die Bremsen. IPv6: nur das /64-Netz, sonst waere jede Anfrage eine neue Adresse. */
+function anfrage_ip(): string
+{
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+    $b = @inet_pton($ip);
+    if ($b === false || strlen($b) !== 16) { return $ip; }
+    if (str_starts_with($b, str_repeat("\0", 10) . "\xff\xff")) { return (string) inet_ntop(substr($b, 12)); } // IPv4 in IPv6
+    return inet_ntop(substr($b, 0, 8) . str_repeat("\0", 8)) . '/64';
+}
+
+function login_gesperrt(string $schluessel, int $max = LOGIN_MAX_VERSUCHE): bool
 {
     db_exec('DELETE FROM login_versuche WHERE zeit < ?', [gmdate('Y-m-d H:i:s', time() - 86400)]);
     $n = (int) db_wert('SELECT COUNT(*) FROM login_versuche WHERE schluessel = ? AND zeit > ?', [$schluessel, gmdate('Y-m-d H:i:s', time() - LOGIN_FENSTER_MIN * 60)]);
-    return $n >= LOGIN_MAX_VERSUCHE;
+    return $n >= $max;
 }
 
 function login_fehlschlag(string $schluessel): void
