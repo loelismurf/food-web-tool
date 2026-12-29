@@ -112,6 +112,8 @@ textarea.eingabe { min-height: 70px; resize: vertical; }
 .login-wrap .logo { width: 56px; height: 56px; margin: 0 auto 12px; color: var(--gruen); }
 .login-wrap details { margin-top: 22px; text-align: left; }
 .login-wrap summary { cursor: pointer; color: var(--text-3); font-size: 13px; text-align: center; }
+.login-oder { display: flex; align-items: center; gap: 10px; margin: 18px 0 14px; color: var(--text-3); font-size: 13px; }
+.login-oder::before, .login-oder::after { content: ''; flex: 1; border-top: 1px solid var(--rand); }
 
 /* ---------- Uebersicht */
 .liste { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }

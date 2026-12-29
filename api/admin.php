@@ -21,6 +21,7 @@ if ($aktion === 'users') {
     json_antwort(['users' => array_map(static fn ($u) => [
         'id' => (int) $u['id'], 'username' => $u['username'], 'name' => $u['display_name'], 'email' => $u['email'],
         'role' => $u['role'], 'aktiv' => (bool) $u['aktiv'], 'last_login' => $u['last_login'], 'plaene' => (int) $u['plaene'],
+        'midata' => $u['midata_id'] !== null, 'herkunft' => $u['herkunft'], 'hat_passwort' => $u['password_hash'] !== '',
         'orgs' => $orgs[(int) $u['id']] ?? [],
     ], db_alle('SELECT u.*, (SELECT COUNT(*) FROM plan_mitglieder pm WHERE pm.user_id = u.id) AS plaene FROM users u ORDER BY u.display_name, u.username')),
         'alle_orgs' => array_map(static fn ($o) => ['id' => (int) $o['id'], 'name' => $o['name']], db_alle('SELECT id, name FROM organisationen ORDER BY name'))]);

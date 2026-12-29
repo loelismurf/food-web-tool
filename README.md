@@ -20,6 +20,16 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 - **Plan**: Verantwortlich, Mitglied oder Gast wie bisher. Ins Plan-Team kommen nur Mitglieder der Organisation.
 - Rezepte, Artikel und Preise teilen sich alle Organisationen.
 
+## Konten, Registrierung und MiData
+- **Konto erstellen** (Login-Seite): Jede Person kann sich selbst ein Konto anlegen (`REGISTRIERUNG=1`, Standard). Ausschalten mit `REGISTRIERUNG=0`, dann legen nur Admins Konten an.
+- **Mit MiData anmelden** (optional): erscheint, sobald `MIDATA_CLIENT_ID` und `MIDATA_CLIENT_SECRET` in der `.env` stehen. Beim ersten Login entsteht ein Konto ohne Passwort (`MIDATA_REGISTRIERUNG=0` = nur bereits verbundene Konten). Bestehende Konten verbinden MiData im Benutzermenü (oben rechts) und können sich danach auf beide Arten anmelden.
+- Selbst erstellte Konten (Formular oder MiData) sehen erst etwas, wenn ein Admin sie in eine Organisation aufnimmt (**Organisation → Mitglied hinzufügen**, mit dem Benutzernamen, den die Person auf ihrer Warteseite sieht). Unter **Admin → Benutzer** stehen sie als «wartet auf Aufnahme».
+
+### MiData einrichten
+1. Beim Verband (PBS) eine OAuth-Applikation für db.scout.ch beantragen. Angaben: Redirect-URI `https://<domain>/oauth/midata.php` (genau so, `APP_URL` in der `.env` muss dazu passen) und Scope `name`.
+2. Die erhaltene Client-ID und das Secret als `MIDATA_CLIENT_ID` und `MIDATA_CLIENT_SECRET` in die `.env` eintragen. `install.php` zeigt die Redirect-URI zur Kontrolle an.
+3. Liegt die in MiData eingetragene Redirect-URI auf einer anderen Adresse: `extras/midata-weiterleitung.php` dort ablegen und `MIDATA_REDIRECT_URI` setzen (Anleitung in der Datei).
+
 ## Updates
 Neue Dateien hochladen, `install.php` kurz wieder hochladen und aufrufen (spielt Schemaänderungen ein), danach wieder löschen.
 

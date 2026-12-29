@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 define('KEIN_JSON_FEHLERHANDLER', true);
 require __DIR__ . '/includes/bootstrap.php';
+require __DIR__ . '/includes/konto_service.php';
 
 $cli = PHP_SAPI === 'cli';
 $meldungen = [];
@@ -155,6 +156,15 @@ if ($ok) {
             db()->exec('ALTER TABLE mahlzeit_rezepte ADD COLUMN angepasst TINYINT(1) NOT NULL DEFAULT 0 AFTER personen');
             $meldungen[] = ['ok', 'Migration: Spalte mahlzeit_rezepte.angepasst angelegt'];
         }
+        // Dez 2026: Anmeldung über MiData (hitobito OAuth). password_hash '' = Konto ohne Passwort (nur MiData).
+        if (spalte_fehlt('users', 'midata_id')) {
+            db()->exec('ALTER TABLE users ADD COLUMN midata_id INT UNSIGNED NULL AFTER email, ADD UNIQUE INDEX uq_users_midata (midata_id)');
+            $meldungen[] = ['ok', 'Migration: Spalte users.midata_id angelegt'];
+        }
+        if (spalte_fehlt('users', 'herkunft')) {
+            db()->exec("ALTER TABLE users ADD COLUMN herkunft VARCHAR(12) NOT NULL DEFAULT 'admin' AFTER midata_id");
+            $meldungen[] = ['ok', 'Migration: Spalte users.herkunft angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];
@@ -181,6 +191,13 @@ if ($ok) {
         }
         $meldungen[] = ['ok', "Admin «{$name}» angelegt – ADMIN_PASSWORD kann nun aus der .env entfernt werden"];
     }
+}
+
+// ------------------------------------------------------------------ MiData
+if ($ok && midata_aktiv()) {
+    $meldungen[] = env('APP_URL') === null && env('MIDATA_REDIRECT_URI') === null && $cli
+        ? ['ok', 'MiData-Login aktiv. Redirect-URI: <APP_URL>/oauth/midata.php (APP_URL in der .env setzen)']
+        : ['ok', 'MiData-Login aktiv, Redirect-URI: ' . midata_redirect_uri()];
 }
 
 // ------------------------------------------------------------------ Ausgabe

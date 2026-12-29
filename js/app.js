@@ -12,6 +12,7 @@ import { zeigeOrg } from './org.js';
 async function ladeMe() {
   S.me = await api('api/auth.php?aktion=me');
   S.csrf = S.me.csrf;
+  if (S.me.meldung) S.meldung = S.me.meldung; // einmalig aus dem MiData-Callback
   $('#app-name').textContent = S.me.konfig.app_name;
   document.title = S.me.konfig.app_name;
   kopfRendern();
@@ -24,6 +25,12 @@ function kopfRendern() {
   const nav = $('#haupt-nav');
   const u = S.me?.user;
   if (!u) { r.innerHTML = ''; nav.innerHTML = ''; return; }
+  if (!u.freigeschaltet) {
+    nav.innerHTML = '';
+    r.innerHTML = `<button class="k-btn" id="k-user" title="${esc(u.name)}">👤<span class="lang"> ${esc(u.name)}</span></button>`;
+    $('#k-user').onclick = userMenu;
+    return;
+  }
   const teil = location.hash.replace(/^#\/?/, '').split('/')[0] || 'plaene';
   const link = (h, t, k) => `<a href="#/${h}" class="${k === teil || (k === 'plaene' && teil === 'plan') ? 'aktiv' : ''}">${t}</a>`;
   const eigene = (S.me.orgs || []).filter((o) => o.mitglied);
@@ -40,24 +47,40 @@ function kopfRendern() {
 
 function userMenu() {
   const u = S.me.user;
+  const k = S.me.konfig;
+  const midata = k.midata || u.midata ? `<details ${u.midata ? '' : 'open'}><summary>MiData</summary><div class="abstand"></div>
+        ${u.midata
+    ? `<p>Dein Konto ist mit MiData verbunden. Du kannst dich über MiData anmelden.</p>
+          ${u.hat_passwort ? '<button class="btn" id="md-trennen">Verbindung trennen</button>' : '<p class="unter">Trennen geht erst, wenn du ein Passwort festgelegt hast.</p>'}`
+    : `<p>Verbinde dein Konto mit MiData, dann meldest du dich mit deinem MiData-Login an (ohne eigenes Passwort).</p>
+          <a class="btn" href="oauth/midata.php?aktion=verbinden">Mit MiData verbinden</a>`}</details>` : '';
   const m = modal({
     titel: esc(u.name),
-    inhalt: `<p class="unter">Benutzername <code>${esc(u.username)}</code>${u.admin ? ' · Systemadmin' : ''}</p>
+    inhalt: `<p class="unter">Benutzername <code>${esc(u.username)}</code>${u.admin ? ' · Systemadmin' : ''}${u.midata ? ' · mit MiData verbunden' : ''}</p>
       ${(S.me.orgs || []).filter((o) => o.mitglied).length ? `<p class="unter">${S.me.orgs.filter((o) => o.mitglied).map((o) => `<a href="#/org/${o.id}">${esc(o.name)}</a> (${o.rolle === 'admin' ? 'Admin' : 'Mitglied'})`).join(' · ')}</p>` : ''}
       <details><summary>Profil</summary><div class="abstand"></div>
         <div class="feld"><label>Name</label><input class="eingabe" id="p-name" value="${esc(u.name)}"></div>
         <div class="feld"><label>E-Mail (optional)</label><input class="eingabe" id="p-mail" type="email" value="${esc(u.email || '')}"></div>
         <button class="btn" id="p-btn">Profil speichern</button></details>
-      <details><summary>Passwort ändern</summary><div class="abstand"></div>
-        <div class="feld"><label>Aktuelles Passwort</label><input class="eingabe" type="password" id="pw-alt" autocomplete="current-password"></div>
+      ${midata}
+      <details><summary>${u.hat_passwort ? 'Passwort ändern' : 'Passwort festlegen'}</summary><div class="abstand"></div>
+        ${u.hat_passwort ? '<div class="feld"><label>Aktuelles Passwort</label><input class="eingabe" type="password" id="pw-alt" autocomplete="current-password"></div>'
+    : '<p class="unter">Dein Konto hat noch kein Passwort. Mit einem Passwort meldest du dich auch ohne MiData an (Benutzername oben).</p>'}
         <div class="feld"><label>Neues Passwort (min. 10 Zeichen)</label><input class="eingabe" type="password" id="pw-neu" autocomplete="new-password"></div>
         <button class="btn" id="pw-btn">Passwort speichern</button></details>`,
     knoepfe: [{ text: 'Abmelden', klasse: 'gefahr', aktion: async () => { await api('api/auth.php?aktion=logout', { body: {} }); S.dirty = false; location.hash = '#/'; location.reload(); } }],
   });
   $('#pw-btn', m.el).onclick = async () => {
-    try { await api('api/auth.php?aktion=passwort', { body: { alt: $('#pw-alt', m.el).value, neu: $('#pw-neu', m.el).value } }); toast('Passwort geändert', 'ok'); m.schliessen(); }
+    try { await api('api/auth.php?aktion=passwort', { body: { alt: $('#pw-alt', m.el)?.value ?? '', neu: $('#pw-neu', m.el).value } }); await ladeMe(); toast('Passwort gespeichert', 'ok'); m.schliessen(); }
     catch (e) { toast(e.message, 'fehler'); }
   };
+  if ($('#md-trennen', m.el)) {
+    $('#md-trennen', m.el).onclick = async () => {
+      if (!confirm('MiData-Verbindung trennen? Danach meldest du dich nur noch mit Benutzername und Passwort an.')) return;
+      try { await api('api/auth.php?aktion=midata_trennen', { body: {} }); await ladeMe(); toast('MiData getrennt', 'ok'); m.schliessen(); }
+      catch (e) { toast(e.message, 'fehler'); }
+    };
+  }
   $('#p-btn', m.el).onclick = async () => {
     try { await api('api/auth.php?aktion=profil', { body: { name: $('#p-name', m.el).value, email: $('#p-mail', m.el).value } }); await ladeMe(); toast('Profil gespeichert', 'ok'); m.schliessen(); }
     catch (e) { toast(e.message, 'fehler'); }
@@ -83,7 +106,13 @@ window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault
 export async function route() {
   const teile = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   kopfRendern();
-  if (!S.me?.user) { renderLogin(); return; }
+  if (!S.me?.user) {
+    if (teile[0] === 'registrieren' && S.me?.konfig?.registrierung) renderRegistrieren();
+    else renderLogin();
+    return;
+  }
+  if (S.meldung) { toast(S.meldung.text, S.meldung.art === 'ok' ? 'ok' : 'fehler', 7000); S.meldung = null; }
+  if (!S.me.user.freigeschaltet) { renderWarten(); return; }
   try {
     if (teile[0] === 'plan' && teile[1]) await zeigePlan(Number(teile[1]), teile[2] || 'wochenplan');
     else if (teile[0] === 'rezepte' && teile[1]) await zeigeRezept(teile[1] === 'neu' ? null : Number(teile[1]), teile[2] === 'plan' ? Number(teile[3]) : null);
@@ -101,19 +130,32 @@ export async function route() {
 }
 
 // ======================================================================= Login
+const LOGO = '<svg class="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 7v7a3 3 0 0 0 3 3v8M12 7v6M15 7v7a3 3 0 0 1-3 3" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M22 25V7c-2.5 1-4 4-4 8h4" fill="none" stroke="#bbdec8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function meldungBox() {
+  const m = S.meldung;
+  S.meldung = null;
+  return m ? `<div class="hinweis ${m.art === 'ok' ? 'ok' : 'fehler'}" style="text-align:left;margin-top:16px">${esc(m.text)}</div>` : '';
+}
+
 function renderLogin() {
   const k = S.me?.konfig || {};
+  if (location.hash.replace(/^#\/?/, '') === 'registrieren') history.replaceState(null, '', '#/'); // Registrierung aus
   app.className = '';
   app.innerHTML = `<div class="login-wrap"><div class="karte">
-    <svg class="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 7v7a3 3 0 0 0 3 3v8M12 7v6M15 7v7a3 3 0 0 1-3 3" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M22 25V7c-2.5 1-4 4-4 8h4" fill="none" stroke="#bbdec8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    ${LOGO}
     <h1>${esc(k.app_name || 'Riko Menüplan')}</h1>
     <p class="unter">Menüplanung für Lager und Anlässe – Mahlzeiten, Rezepte und Mengen im Wochenplan.</p>
-    <form id="login-form" style="margin-top:22px;text-align:left">
-      <div class="feld"><label for="l-user">Benutzername</label><input class="eingabe" id="l-user" autocomplete="username" required autofocus></div>
+    ${meldungBox()}
+    ${k.midata ? `<a class="btn primaer gross" style="width:100%;margin-top:22px" href="oauth/midata.php">Mit MiData anmelden</a>
+      <div class="login-oder">oder mit Benutzername</div>` : ''}
+    <form id="login-form" style="margin-top:${k.midata ? '0' : '22px'};text-align:left">
+      <div class="feld"><label for="l-user">Benutzername</label><input class="eingabe" id="l-user" autocomplete="username" required ${k.midata ? '' : 'autofocus'}></div>
       <div class="feld"><label for="l-pw">Passwort</label><input class="eingabe" id="l-pw" type="password" autocomplete="current-password" required></div>
-      <button class="btn primaer gross" style="width:100%" type="submit">Anmelden</button>
+      <button class="btn ${k.midata ? '' : 'primaer'} gross" style="width:100%" type="submit">Anmelden</button>
     </form>
-    <p class="unter" style="margin:16px 0 0">Noch kein Konto? Ein Admin kann eines anlegen.</p>
+    <p class="unter" style="margin:16px 0 0">${k.registrierung ? 'Noch kein Konto? <a href="#/registrieren">Konto erstellen</a>' : 'Noch kein Konto? Ein Admin kann eines anlegen.'}
+      ${k.midata_registrierung ? '<br>Mit MiData entsteht beim ersten Anmelden automatisch ein Konto.' : ''}</p>
   </div></div>`;
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -125,6 +167,74 @@ function renderLogin() {
       route();
     } catch (err) { toast(err.message, 'fehler'); spinnerBtn(btn, false); }
   };
+}
+
+function renderRegistrieren() {
+  const k = S.me?.konfig || {};
+  app.className = '';
+  app.innerHTML = `<div class="login-wrap"><div class="karte">
+    ${LOGO}
+    <h1>Konto erstellen</h1>
+    <p class="unter">Danach nimmt dich ein Admin deiner Organisation (z.B. deiner Abteilung) auf. Erst dann siehst du Pläne und Rezepte.</p>
+    ${k.midata ? `<a class="btn gross" style="width:100%;margin-top:18px" href="oauth/midata.php">${k.midata_registrierung ? 'Mit MiData registrieren' : 'Mit MiData anmelden'}</a>
+      <div class="login-oder">oder mit Benutzername und Passwort</div>` : ''}
+    <form id="reg-form" style="margin-top:${k.midata ? '0' : '22px'};text-align:left" autocomplete="on">
+      <div class="feld"><label for="r-name">Name (Pfadiname oder Vor- und Nachname)</label><input class="eingabe" id="r-name" autocomplete="name" required maxlength="200" autofocus></div>
+      <div class="feld"><label for="r-user">Benutzername</label><input class="eingabe" id="r-user" autocomplete="username" required minlength="2" maxlength="100" pattern="[A-Za-z0-9._@\\-]+">
+        <div class="hilfe">Buchstaben, Ziffern und . _ @ - (ohne Leerzeichen)</div></div>
+      <div class="feld"><label for="r-mail">E-Mail (optional)</label><input class="eingabe" id="r-mail" type="email" autocomplete="email" maxlength="255"></div>
+      <div class="feld"><label for="r-pw">Passwort (min. 10 Zeichen)</label><input class="eingabe" id="r-pw" type="password" autocomplete="new-password" required minlength="10"></div>
+      <div class="feld"><label for="r-pw2">Passwort wiederholen</label><input class="eingabe" id="r-pw2" type="password" autocomplete="new-password" required minlength="10"></div>
+      <div class="feld" style="position:absolute;left:-5000px" aria-hidden="true"><label for="r-web">Website</label><input id="r-web" tabindex="-1" autocomplete="off"></div>
+      <button class="btn primaer gross" style="width:100%" type="submit">Konto erstellen</button>
+    </form>
+    <p class="unter" style="margin:16px 0 0">Schon ein Konto? <a href="#/">Anmelden</a></p>
+  </div></div>`;
+  // Benutzername aus dem Namen vorschlagen, bis man ihn selbst ändert
+  let eigenerName = false;
+  $('#r-user').oninput = () => { eigenerName = true; };
+  $('#r-name').oninput = () => {
+    if (eigenerName) return;
+    $('#r-user').value = $('#r-name').value.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 40);
+  };
+  $('#reg-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if ($('#r-pw').value !== $('#r-pw2').value) { toast('Die Passwörter stimmen nicht überein', 'fehler'); return; }
+    const btn = $('button[type=submit]', e.target);
+    spinnerBtn(btn, true);
+    try {
+      await api('api/auth.php?aktion=registrieren', { body: {
+        name: $('#r-name').value, username: $('#r-user').value, email: $('#r-mail').value, passwort: $('#r-pw').value, website: $('#r-web').value,
+      } });
+      await ladeMe();
+      history.replaceState(null, '', '#/');
+      route();
+    } catch (err) { toast(err.message, 'fehler'); spinnerBtn(btn, false); }
+  };
+}
+
+/** Selbst registriert, aber noch in keiner Organisation */
+function renderWarten() {
+  const u = S.me.user;
+  app.className = '';
+  app.innerHTML = `<div class="login-wrap"><div class="karte">
+    ${LOGO}
+    <h1>Willkommen, ${esc(u.name)}!</h1>
+    <p>Dein Konto ist bereit. Damit du Pläne siehst und mitplanst, muss dich ein Admin deiner Organisation (z.B. deiner Abteilung) aufnehmen.</p>
+    <p>Gib dafür deinen Benutzernamen weiter:</p>
+    <p style="margin:6px 0 14px"><code style="font-size:18px;padding:4px 10px">${esc(u.username)}</code></p>
+    <p class="unter">Admins nehmen dich unter «Organisation › Mitglied hinzufügen» auf.</p>
+    <div class="zeile-flex" style="justify-content:center;margin-top:18px">
+      <button class="btn primaer" id="w-pruefen">Nochmals prüfen</button>
+      <button class="btn" id="w-konto">Mein Konto</button>
+    </div>
+  </div></div>`;
+  $('#w-pruefen').onclick = async () => {
+    await ladeMe();
+    if (S.me.user?.freigeschaltet) { toast('Du bist aufgenommen', 'ok'); route(); } else toast('Noch nicht aufgenommen');
+  };
+  $('#w-konto').onclick = userMenu;
 }
 
 // ======================================================================= Uebersicht

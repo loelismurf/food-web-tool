@@ -6,7 +6,7 @@ Web-Tool für die Menüplanung von Lagern und Anlässen (Pfadi Riko). Gleicher S
 Wochenplanung fürs Essen. Als Vorbild dient der Wochenkalender von eCamp v3 («Picasso»). eCamp plant Aktivitäten, dieses Tool plant Essen. Entscheide des Users:
 - Kalender: Tage als Spalten (wie eCamp), Zeilen sind **pro Plan konfigurierbare Mahlzeiten** plus Zeile(n) der Art **«Diverses»** für Verbrauchsmaterial pro Tag.
 - v1: Menüplan und Rezepte mit Mengen. **Später**: Einkaufsliste, PDF-Menüplan.
-- Login: nur lokale Accounts (kein MiData).
+- Login: lokale Accounts. **Seit Dez 2026** zusätzlich Registrierung und optional MiData (siehe «Konten, Registrierung, MiData»).
 - Nextcloud: **optional** (nur aktiv, wenn `NC_URL` gesetzt ist), Code aus riko-budget übernommen.
 - Schnittstelle: kommt später. Darum steckt die Logik in `includes/*_service.php` (ohne HTTP-Bezug), und der JSON-Export (`format: riko-menu-plan`) ist versioniert.
 
@@ -32,6 +32,15 @@ eCamp: Camp → Period (start/end) → Day (dayOffset) · Activity + ScheduleEnt
 - `api/*.php`: dünne JSON-Endpunkte mit `?aktion=...` (Doku oben in jeder Datei).
 - Frontend: `js/app.js` (Routing, Login, Übersicht, Admin), `js/plan.js` (Wochenplan, Dialoge, Einstellungen, Export), `js/rezepte.js` (Rezepte, Artikel), `js/nc.js`, `js/core.js` (api, modal, autocomplete), `js/mengen.js`.
 - Artikel (`artikel`) = Zutaten **und** Verbrauchsmaterial, global, Name eindeutig (case-insensitiv). Sie werden beim Speichern von Rezepten oder Mahlzeiten über den Namen aufgelöst oder neu angelegt (`artikel_id_fuer`). `abteilung` ist für die spätere Einkaufsliste da.
+
+## Konten, Registrierung, MiData (Dez 2026)
+- Wunsch des Users: MiData-OAuth als Option, lokale Konten bleiben, dazu eine Registrierung ohne OAuth. Logik in `includes/konto_service.php`, MiData-Start und -Callback in `oauth/midata.php` (Ablauf aus riko-budget übernommen, inkl. `extras/midata-weiterleitung.php`).
+- `users.herkunft` = admin|registriert|midata, `users.midata_id` (UNIQUE, NULL = nicht verbunden), `password_hash = ''` = Konto ohne Passwort (nur MiData; `password_verify` schlägt immer fehl). Ein Konto ohne Passwort legt eines ohne altes fest; MiData trennen geht nur mit Passwort.
+- **Freischaltung**: `api_user()` verlangt eine Org-Mitgliedschaft (`user_freigeschaltet()`: Systemadmin oder `hat_org`), sonst 403 `{keine_org:true}`. Ausnahme `api_user(false, false)` in `auth.php` (Profil, Passwort, MiData trennen). Grund: Rezepte, Artikel und Preise sind global, Fremde sollen sie nicht ändern. Das Frontend zeigt dann die Warteseite (`renderWarten`) mit dem Benutzernamen; Org-Admins nehmen die Person über «Mitglied hinzufügen» auf.
+- Registrierung (`auth.php?aktion=registrieren`, `REGISTRIERUNG`, Standard 1): Honigtopf-Feld `website`, höchstens 5 Konten pro IP und Stunde (Zeilen `registrierung|ip:…` in `login_versuche`), danach angemeldet.
+- MiData (aktiv mit `MIDATA_CLIENT_ID` + `MIDATA_CLIENT_SECRET`): Scope `name`, Profil über `GET /oauth/profile` mit `X-Scope: name`, Tokens werden nicht gespeichert. `state` (15 min) und Modus (login|verbinden) in `$_SESSION['oauth']`. Unbekannte MiData-ID → neues Konto (`MIDATA_REGISTRIERUNG`, Standard 1; Benutzername aus Pfadiname bzw. Vor-/Nachname, `benutzername_vorschlag`). Gibt es schon ein Konto mit derselben E-Mail, wird **nicht** automatisch verbunden (Kontoübernahme), sondern auf «anmelden und im Benutzermenü verbinden» verwiesen. Meldungen gehen über `$_SESSION['meldung']` → `auth.php?aktion=me` → Toast bzw. Hinweis auf der Login-Seite.
+- Redirect-URI für den Antrag: `<APP_URL>/oauth/midata.php`. `install.php` zeigt sie an.
+- Getestet (8.12.2026, eigener Container mit Fake-hitobito im Scratchpad): 52 API-Prüfungen (Registrierung inkl. Validierung, Honigtopf, Bremse, CSRF, Sperre ohne Org, Aufnahme; MiData-Login, neues Konto, zweiter Login, Abbruch, falscher state, gleiche E-Mail, Verbinden, fremdes MiData-Konto, Trennen, deaktiviertes Konto, Passwort festlegen) und im Browser (Login-Seite, Registrieren, Warteseite, Verbinden, Login über MiData, Admin › Benutzer). **Nicht gegen das echte db.scout.ch getestet** (noch keine OAuth-Applikation).
 
 ## Rezepte aus dem Web (Dez 2026)
 - `includes/webrezepte.php`, `api/webrezepte.php`, `js/import.js`. Quellen: Betty Bossi, Fooby, Swissmilk, Schweizer Brot (`WEB_QUELLEN`). Geladen werden nur diese Hosts (Schutz vor SSRF).

@@ -182,6 +182,22 @@ function jetzt(): string
     return gmdate('Y-m-d H:i:s');
 }
 
+/**
+ * Absolute URL in der App. APP_URL aus der .env, sonst aus der Anfrage abgeleitet
+ * (Ordner api/ und oauth/ werden abgeschnitten).
+ */
+function app_url(string $pfad = ''): string
+{
+    $basis = env('APP_URL');
+    if ($basis === null) {
+        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+        $dir = preg_replace('#/(api|oauth)$#', '', $dir);
+        $basis = (anfrage_ist_https() ? 'https' : 'http') . '://' . $host . $dir;
+    }
+    return rtrim($basis, '/') . '/' . ltrim($pfad, '/');
+}
+
 // ---------------------------------------------------------------- Session
 function anfrage_ist_https(): bool
 {
@@ -249,19 +265,42 @@ function aktueller_user(): ?array
     if ($user !== false) { return $user; }
     session_starten();
     $id = (int) ($_SESSION['user_id'] ?? 0);
-    $user = $id ? db_eins('SELECT id, username, display_name, email, role, aktiv FROM users WHERE id = ?', [$id]) : null;
+    $user = $id ? db_eins("SELECT id, username, display_name, email, role, aktiv, midata_id, herkunft, password_hash <> '' AS hat_passwort,
+                                  EXISTS (SELECT 1 FROM org_mitglieder om WHERE om.user_id = users.id) AS hat_org
+                           FROM users WHERE id = ?", [$id]) : null;
     if ($user && !(int) $user['aktiv']) { $user = null; }
-    if ($user) { $user['id'] = (int) $user['id']; }
+    if ($user) {
+        $user['id'] = (int) $user['id'];
+        $user['midata_id'] = $user['midata_id'] === null ? null : (int) $user['midata_id'];
+        $user['hat_passwort'] = (bool) $user['hat_passwort'];
+        $user['hat_org'] = (bool) $user['hat_org'];
+    }
     return $user;
 }
 
-/** Fuer API-Endpunkte: eingeloggt + CSRF; gibt User zurueck, Session danach freigegeben. */
-function api_user(bool $sessionOffenLassen = false): array
+/**
+ * Darf die Person das Tool benutzen? Selbst registrierte Konten (Formular oder MiData) sind erst
+ * nach der Aufnahme in eine Organisation freigeschaltet. Bis dahin gehen nur Anmelden, Profil und
+ * Passwort (auth.php). Systemadmins brauchen keine Organisation.
+ */
+function user_freigeschaltet(array $u): bool
+{
+    return ist_admin($u) || !empty($u['hat_org']);
+}
+
+/**
+ * Fuer API-Endpunkte: eingeloggt + CSRF; gibt User zurueck, Session danach freigegeben.
+ * $orgNoetig = false nur fuer das eigene Konto (auth.php).
+ */
+function api_user(bool $sessionOffenLassen = false, bool $orgNoetig = true): array
 {
     session_starten();
     $u = aktueller_user();
     if (!$u) { fehler('Nicht angemeldet', 401); }
     csrf_pruefen();
+    if ($orgNoetig && !user_freigeschaltet($u)) {
+        fehler('Dein Konto ist noch keiner Organisation zugeordnet. Ein Admin deiner Organisation muss dich zuerst aufnehmen.', 403, ['keine_org' => true]);
+    }
     if (!$sessionOffenLassen) { session_freigeben(); }
     return $u;
 }
