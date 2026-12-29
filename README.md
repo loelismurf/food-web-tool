@@ -24,6 +24,7 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 - **Konto erstellen** (Login-Seite): Jede Person kann sich selbst ein Konto anlegen (`REGISTRIERUNG=1`, Standard). Ausschalten mit `REGISTRIERUNG=0`, dann legen nur Admins Konten an.
 - **Mit MiData anmelden** (optional): erscheint, sobald `MIDATA_CLIENT_ID` und `MIDATA_CLIENT_SECRET` in der `.env` stehen. Beim ersten Login entsteht ein Konto ohne Passwort (`MIDATA_REGISTRIERUNG=0` = nur bereits verbundene Konten). Bestehende Konten verbinden MiData im Benutzermenü (oben rechts) und können sich danach auf beide Arten anmelden.
 - Selbst erstellte Konten (Formular oder MiData) sehen erst etwas, wenn ein Admin sie in eine Organisation aufnimmt (**Organisation → Mitglied hinzufügen**, mit dem Benutzernamen, den die Person auf ihrer Warteseite sieht). Unter **Admin → Benutzer** stehen sie als «wartet auf Aufnahme».
+- Bei jeder neuen Registrierung (Formular oder MiData) geht eine **E-Mail an den Admin**: an `ADMIN_EMAIL` aus der `.env` (mehrere mit Komma), sonst an alle Systemadmins mit E-Mail im Profil. Absender ist `MAIL_FROM`, sonst `noreply@<Domain aus APP_URL>`. `install.php` zeigt die Empfänger an. Schlägt der Versand fehl, klappt die Registrierung trotzdem (Grund im Error-Log).
 
 ### MiData einrichten
 1. Beim Verband (PBS) eine OAuth-Applikation für db.scout.ch beantragen. Angaben: Redirect-URI `https://<domain>/oauth/midata.php` (genau so, `APP_URL` in der `.env` muss dazu passen) und Scope `name`.

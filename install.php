@@ -193,6 +193,14 @@ if ($ok) {
     }
 }
 
+// ------------------------------------------------------------------ E-Mail bei neuer Registrierung
+if ($ok && (registrierung_aktiv() || midata_registrierung_aktiv())) {
+    $an = admin_mail_adressen();
+    $meldungen[] = $an
+        ? ['ok', 'E-Mail bei neuer Registrierung an: ' . implode(', ', $an)]
+        : ['fehler', 'Hinweis: Bei neuen Registrierungen geht keine E-Mail raus. ADMIN_EMAIL in der .env setzen oder als Systemadmin im Profil eine E-Mail eintragen.'];
+}
+
 // ------------------------------------------------------------------ MiData
 if ($ok && midata_aktiv()) {
     $meldungen[] = env('APP_URL') === null && env('MIDATA_REDIRECT_URI') === null && $cli

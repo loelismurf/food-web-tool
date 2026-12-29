@@ -13,6 +13,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/mail.php';
+
 const REGISTRIERUNG_MAX_PRO_STUNDE = 5;
 
 function registrierung_aktiv(): bool
@@ -58,6 +60,40 @@ function benutzername_vorschlag(string $basis): string
     return $name;
 }
 
+// ------------------------------------------------------------------ Meldung an die Admins
+/**
+ * E-Mail an die Admins, wenn sich jemand selbst ein Konto erstellt hat (Formular oder MiData).
+ * Erst nach der Transaktion aufrufen. Fehler landen im Error-Log, die Registrierung bleibt gültig.
+ */
+function registrierung_melden(int $userId): void
+{
+    try {
+        $an = admin_mail_adressen();
+        if (!$an) {
+            error_log('[riko-menu] Neue Registrierung, aber keine Admin-Adresse (ADMIN_EMAIL in der .env oder E-Mail im Profil eines Systemadmins)');
+            return;
+        }
+        $u = db_eins('SELECT username, display_name, email, herkunft FROM users WHERE id = ?', [$userId]);
+        $zeilen = [
+            'Es hat sich jemand neu registriert:',
+            '',
+            'Name: ' . mail_einzeilig($u['display_name']),
+            'Benutzername: ' . $u['username'],
+            'E-Mail: ' . ($u['email'] !== null ? mail_einzeilig($u['email']) : '(keine Angabe)'),
+            'Registriert über: ' . ($u['herkunft'] === 'midata' ? 'MiData' : 'Formular'),
+            'Zeit: ' . (new DateTimeImmutable('now', new DateTimeZone('Europe/Zurich')))->format('d.m.Y H:i'),
+            '',
+            'Das Konto ist erst benutzbar, wenn ein Admin die Person in eine Organisation aufnimmt',
+            '(Organisation > Mitglied hinzufügen, mit dem Benutzernamen oben).',
+        ];
+        // Link nur mit APP_URL: aus der Anfrage abgeleitet könnte ihn der Host-Header fälschen
+        if (env('APP_URL') !== null) { array_push($zeilen, '', app_url('index.html#/admin/benutzer')); }
+        mail_senden($an, 'Neue Registrierung: ' . $u['username'], implode("\r\n", $zeilen) . "\r\n");
+    } catch (Throwable $e) {
+        error_log('[riko-menu] Meldung zur Registrierung: ' . $e);
+    }
+}
+
 // ------------------------------------------------------------------ Registrierung (Formular)
 /**
  * Legt ein Konto an (herkunft 'registriert', ohne Organisation). $d: username, name, email, passwort.
@@ -76,7 +112,7 @@ function konto_registrieren(array $d, string $ip): int
     $pw = passwort_pruefen($d['passwort'] ?? '');
     if (db_wert('SELECT 1 FROM users WHERE username = ?', [$username])) { throw new AppFehler('Dieser Benutzername ist bereits vergeben', 409); }
 
-    return db_transaktion(static function () use ($username, $name, $email, $pw, $schluessel) {
+    $id = db_transaktion(static function () use ($username, $name, $email, $pw, $schluessel) {
         db_exec("INSERT INTO users (username, password_hash, display_name, email, role, aktiv, herkunft, created_at) VALUES (?,?,?,?,'user',1,'registriert',?)",
             [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, jetzt()]);
         $id = db_id();
@@ -84,6 +120,8 @@ function konto_registrieren(array $d, string $ip): int
         verlauf(null, $id, 'registriert', ['username' => $username]);
         return $id;
     });
+    registrierung_melden($id);
+    return $id;
 }
 
 // ------------------------------------------------------------------ MiData (Konfiguration)
@@ -170,14 +208,16 @@ function midata_konto_fuer_login(array $profil): array
     $name = midata_anzeigename($profil);
     $basis = trim((string) ($profil['nickname'] ?? '')) !== '' ? (string) $profil['nickname']
         : trim(((string) ($profil['first_name'] ?? '')) . ' ' . ((string) ($profil['last_name'] ?? '')));
-    return db_transaktion(static function () use ($mid, $name, $basis, $email) {
+    $id = db_transaktion(static function () use ($mid, $name, $basis, $email) {
         $username = benutzername_vorschlag($basis);
         db_exec("INSERT INTO users (username, password_hash, display_name, email, midata_id, role, aktiv, herkunft, created_at, last_login) VALUES (?,'',?,?,?,'user',1,'midata',?,?)",
             [$username, $name, $email, $mid, jetzt(), jetzt()]);
         $id = db_id();
         verlauf(null, $id, 'registriert', ['username' => $username, 'midata_id' => $mid]);
-        return ['id' => $id, 'neu' => true];
+        return $id;
     });
+    registrierung_melden($id);
+    return ['id' => $id, 'neu' => true];
 }
 
 /** Bestehendes Konto mit einem MiData-Konto verbinden */
