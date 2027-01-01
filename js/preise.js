@@ -52,7 +52,8 @@ function lesezeichenQuelle(A) {
   if (alt) alt.remove();
   var box = document.createElement('div');
   box.id = 'riko-box';
-  box.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;width:340px;background:#fff;color:#1f2a24;border:2px solid #2f6b4f;border-radius:12px;padding:12px 14px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);text-align:left';
+  // top/left/height/overflow ausdruecklich setzen: migros.ch klappt fremde div neben der App sonst zu (#application ~ div)
+  box.style.cssText = 'position:fixed;z-index:2147483647;top:auto;left:auto;right:16px;bottom:16px;width:340px;height:auto;max-height:calc(100vh - 32px);overflow:auto;box-sizing:content-box;background:#fff;color:#1f2a24;border:2px solid #2f6b4f;border-radius:12px;padding:12px 14px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);text-align:left';
   document.body.appendChild(box);
   var inhalt = document.createElement('div');
   box.appendChild(inhalt);

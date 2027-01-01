@@ -138,6 +138,18 @@ abstract class ShopModul
     /** Browser-Sync, Modus «Automatisch» im Lesezeichen: 'fetch' (Produkte stehen im HTML) oder 'rahmen' (Seite im iframe aufbauen) */
     public function browser_lesen(): string { return 'rahmen'; }
 
+    /**
+     * Einstiegsseiten des Browser-Syncs als Rueckweg, wenn der Laden den Server sperrt: [url, ...].
+     * Der Server ruft dafuer nichts ab (auch keine Sitemap). Leer = kein Browser-Sync fuer diesen Laden.
+     */
+    public function browser_start(): array { return []; }
+
+    /** Darf ein vom Lesezeichen gemeldeter Link in die Warteschlange des Browser-Syncs? */
+    public function browser_url_erlaubt(string $url): bool { return $this->ist_liste($url) && $this->sync_url_erlaubt($url); }
+
+    /** Hinweis zum Browser-Sync fuer den Admin-Bereich */
+    public function browser_hinweis(): string { return ''; }
+
     /** Kurzer Hinweis fuer den Admin-Bereich */
     public function sync_hinweis(): string { return ''; }
 
@@ -368,6 +380,7 @@ abstract class ShopModul
     {
         return ['code' => $this->code(), 'name' => $this->name(), 'farbe' => $this->farbe(), 'basis_url' => $this->basis_url(), 'automatisch' => $this->kann_abrufen(),
             'sync_modus' => $this->sync_modus(), 'sync_hinweis' => $this->sync_hinweis(), 'zugang_felder' => $this->zugang_felder(), 'sammler' => $this->hat_sammler(),
+            'browser_sync' => $this->sync_modus() === 'browser' || (bool) $this->browser_start(), 'browser_hinweis' => $this->browser_hinweis(),
             'regionen' => (object) $this->regionen(), 'standard_region' => $this->standard_region()];
     }
 }
