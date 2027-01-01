@@ -6,7 +6,8 @@ import { zeigeRezepte, zeigeRezept, zeigeArtikel } from './rezepte.js';
 import { zeigePreise, zeigeImport } from './preise.js';
 import { zeigeSammler } from './sammler.js';
 import { zeigeAdmin } from './admin.js';
-import { zeigeOrg } from './org.js';
+import { zeigeOrg, zeigeOrgNeu } from './org.js';
+import { beitrittZeichnen } from './beitritt.js';
 
 // ======================================================================= Start
 async function ladeMe() {
@@ -34,7 +35,8 @@ function kopfRendern() {
   const teil = location.hash.replace(/^#\/?/, '').split('/')[0] || 'plaene';
   const link = (h, t, k) => `<a href="#/${h}" class="${k === teil || (k === 'plaene' && teil === 'plan') ? 'aktiv' : ''}">${t}</a>`;
   const eigene = (S.me.orgs || []).filter((o) => o.mitglied);
-  const orgLink = eigene.length ? link(eigene.length === 1 ? 'org/' + eigene[0].id : 'org', 'Organisation', 'org') : '';
+  const offen = eigene.reduce((n, o) => n + o.anfragen, 0) + S.me.einladungen;
+  const orgLink = eigene.length ? link(eigene.length === 1 && !S.me.einladungen ? 'org/' + eigene[0].id : 'org', `Organisation${offen ? ` <span class="nav-zahl" title="Offene Anfragen und Einladungen">${offen}</span>` : ''}`, 'org') : '';
   nav.innerHTML = link('', 'Pläne', 'plaene') + link('rezepte', 'Rezepte', 'rezepte') + link('artikel', 'Artikel', 'artikel') + link('preise', 'Preise', 'preise')
     + orgLink + (u.admin ? link('admin', 'Admin', 'admin') : '');
   r.innerHTML = `
@@ -58,6 +60,7 @@ function userMenu() {
     titel: esc(u.name),
     inhalt: `<p class="unter">Benutzername <code>${esc(u.username)}</code>${u.admin ? ' · Systemadmin' : ''}${u.midata ? ' · mit MiData verbunden' : ''}</p>
       ${(S.me.orgs || []).filter((o) => o.mitglied).length ? `<p class="unter">${S.me.orgs.filter((o) => o.mitglied).map((o) => `<a href="#/org/${o.id}">${esc(o.name)}</a> (${o.rolle === 'admin' ? 'Admin' : 'Mitglied'})`).join(' · ')}</p>` : ''}
+      ${u.freigeschaltet ? '<p class="unter"><a href="#/org/neu" id="u-org">Organisation beitreten oder gründen</a></p>' : ''}
       <details><summary>Profil</summary><div class="abstand"></div>
         <div class="feld"><label>Name</label><input class="eingabe" id="p-name" value="${esc(u.name)}"></div>
         <div class="feld"><label>E-Mail (optional)</label><input class="eingabe" id="p-mail" type="email" value="${esc(u.email || '')}"></div>
@@ -70,6 +73,7 @@ function userMenu() {
         <button class="btn" id="pw-btn">Passwort speichern</button></details>`,
     knoepfe: [{ text: 'Abmelden', klasse: 'gefahr', aktion: async () => { await api('api/auth.php?aktion=logout', { body: {} }); S.dirty = false; location.hash = '#/'; location.reload(); } }],
   });
+  if ($('#u-org', m.el)) $('#u-org', m.el).addEventListener('click', () => m.schliessen());
   $('#pw-btn', m.el).onclick = async () => {
     try { await api('api/auth.php?aktion=passwort', { body: { alt: $('#pw-alt', m.el)?.value ?? '', neu: $('#pw-neu', m.el).value } }); await ladeMe(); toast('Passwort gespeichert', 'ok'); m.schliessen(); }
     catch (e) { toast(e.message, 'fehler'); }
@@ -121,6 +125,7 @@ export async function route() {
     else if (teile[0] === 'preise') await zeigePreise();
     else if (teile[0] === 'preisimport') await zeigeImport(teile[1] || null);
     else if (teile[0] === 'sammler') await zeigeSammler();
+    else if (teile[0] === 'org' && teile[1] === 'neu') await zeigeOrgNeu(ladeMe);
     else if (teile[0] === 'org') await zeigeOrg(teile[1] ? Number(teile[1]) : null, ladeMe);
     else if (teile[0] === 'admin' && istAdmin()) await zeigeAdmin(teile[1] || 'crawler');
     else await zeigeUebersicht();
@@ -175,7 +180,7 @@ function renderRegistrieren() {
   app.innerHTML = `<div class="login-wrap"><div class="karte">
     ${LOGO}
     <h1>Konto erstellen</h1>
-    <p class="unter">Danach nimmt dich ein Admin deiner Organisation (z.B. deiner Abteilung) auf. Erst dann siehst du Pläne und Rezepte.</p>
+    <p class="unter">Mit der Organisations-ID deiner Abteilung fragst du gleich an, ob du mitplanen darfst. Ohne ID kannst du danach selbst eine Organisation gründen.</p>
     ${k.midata ? `<a class="btn gross" style="width:100%;margin-top:18px" href="oauth/midata.php">${k.midata_registrierung ? 'Mit MiData registrieren' : 'Mit MiData anmelden'}</a>
       <div class="login-oder">oder mit Benutzername und Passwort</div>` : ''}
     <form id="reg-form" style="margin-top:${k.midata ? '0' : '22px'};text-align:left" autocomplete="on">
@@ -185,6 +190,8 @@ function renderRegistrieren() {
       <div class="feld"><label for="r-mail">E-Mail (optional)</label><input class="eingabe" id="r-mail" type="email" autocomplete="email" maxlength="255"></div>
       <div class="feld"><label for="r-pw">Passwort (min. 10 Zeichen)</label><input class="eingabe" id="r-pw" type="password" autocomplete="new-password" required minlength="10"></div>
       <div class="feld"><label for="r-pw2">Passwort wiederholen</label><input class="eingabe" id="r-pw2" type="password" autocomplete="new-password" required minlength="10"></div>
+      <div class="feld"><label for="r-org">Organisations-ID (optional)</label><input class="eingabe" id="r-org" autocomplete="off" maxlength="20" placeholder="z.B. ABCD-2345">
+        <div class="hilfe">Bekommst du von jemandem, der schon dabei ist. Die Admins der Organisation schalten dich dann frei.</div></div>
       <div class="feld" style="position:absolute;left:-5000px" aria-hidden="true"><label for="r-web">Website</label><input id="r-web" tabindex="-1" autocomplete="off"></div>
       <button class="btn primaer gross" style="width:100%" type="submit">Konto erstellen</button>
     </form>
@@ -205,7 +212,7 @@ function renderRegistrieren() {
     spinnerBtn(btn, true);
     try {
       await api('api/auth.php?aktion=registrieren', { body: {
-        name: $('#r-name').value, username: $('#r-user').value, email: $('#r-mail').value, passwort: $('#r-pw').value, website: $('#r-web').value,
+        name: $('#r-name').value, username: $('#r-user').value, email: $('#r-mail').value, passwort: $('#r-pw').value, organisation: $('#r-org').value, website: $('#r-web').value,
       } });
       await ladeMe();
       history.replaceState(null, '', '#/');
@@ -214,27 +221,26 @@ function renderRegistrieren() {
   };
 }
 
-/** Selbst registriert, aber noch in keiner Organisation */
-function renderWarten() {
+/** Konto ohne Organisation: beitreten, Einladung annehmen oder gruenden */
+async function renderWarten() {
   const u = S.me.user;
   app.className = '';
-  app.innerHTML = `<div class="login-wrap"><div class="karte">
-    ${LOGO}
-    <h1>Willkommen, ${esc(u.name)}!</h1>
-    <p>Dein Konto ist bereit. Damit du Pläne siehst und mitplanst, muss dich ein Admin deiner Organisation (z.B. deiner Abteilung) aufnehmen.</p>
-    <p>Gib dafür deinen Benutzernamen weiter:</p>
-    <p style="margin:6px 0 14px"><code style="font-size:18px;padding:4px 10px">${esc(u.username)}</code></p>
-    <p class="unter">Admins nehmen dich unter «Organisation › Mitglied hinzufügen» auf.</p>
-    <div class="zeile-flex" style="justify-content:center;margin-top:18px">
-      <button class="btn primaer" id="w-pruefen">Nochmals prüfen</button>
-      <button class="btn" id="w-konto">Mein Konto</button>
+  app.innerHTML = `<div class="beitritt">
+    <div class="beitritt-kopf">${LOGO}
+      <h1>Willkommen, ${esc(u.name)}!</h1>
+      <p>Dein Konto ist bereit. Zum Planen brauchst du noch eine Organisation, z.B. deine Abteilung. Ihre Admins können dich auch einladen, dein Benutzername ist <code>${esc(u.username)}</code>.</p>
+      <div class="zeile-flex" style="justify-content:center"><button class="btn" id="w-pruefen">Nochmals prüfen</button><button class="btn" id="w-konto">Mein Konto</button></div>
     </div>
-  </div></div>`;
+    <div id="w-beitritt"><div class="lade"><span class="spinner"></span></div></div>
+  </div>`;
+  const pruefen = async () => { await ladeMe(); route(); };
   $('#w-pruefen').onclick = async () => {
-    await ladeMe();
-    if (S.me.user?.freigeschaltet) { toast('Du bist aufgenommen', 'ok'); route(); } else toast('Noch nicht aufgenommen');
+    await pruefen();
+    toast(S.me.user?.freigeschaltet ? 'Du bist aufgenommen' : 'Noch nicht aufgenommen', S.me.user?.freigeschaltet ? 'ok' : '');
   };
   $('#w-konto').onclick = userMenu;
+  try { await beitrittZeichnen($('#w-beitritt'), pruefen); }
+  catch (e) { if ($('#w-beitritt')) $('#w-beitritt').innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div>`; }
 }
 
 // ======================================================================= Uebersicht
@@ -281,7 +287,7 @@ function neuerPlan() {
   const start = heuteIso();
   let orgs = (S.me.orgs || []).filter((o) => o.mitglied);
   if (!orgs.length && istAdmin()) orgs = S.me.orgs || [];
-  if (!orgs.length) { toast('Du gehörst zu keiner Organisation. Ein Admin muss dich zuerst aufnehmen.', 'fehler', 7000); return; }
+  if (!orgs.length) { toast('Du gehörst zu keiner Organisation. Tritt zuerst einer bei oder gründe eine.', 'fehler', 7000); location.hash = '#/org/neu'; return; }
   modal({
     titel: 'Neuer Plan',
     inhalt: `

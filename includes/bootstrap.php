@@ -309,8 +309,8 @@ function aktueller_user(): ?array
 
 /**
  * Darf die Person das Tool benutzen? Selbst registrierte Konten (Formular oder MiData) sind erst
- * nach der Aufnahme in eine Organisation freigeschaltet. Bis dahin gehen nur Anmelden, Profil und
- * Passwort (auth.php). Systemadmins brauchen keine Organisation.
+ * freigeschaltet, wenn sie zu einer Organisation gehoeren (aufgenommen oder selbst gegruendet). Bis dahin
+ * gehen nur Anmelden, Profil, Passwort (auth.php) und Beitreten oder Gruenden (org.php). Systemadmins brauchen keine Organisation.
  */
 function user_freigeschaltet(array $u): bool
 {
@@ -319,7 +319,7 @@ function user_freigeschaltet(array $u): bool
 
 /**
  * Fuer API-Endpunkte: eingeloggt + CSRF; gibt User zurueck, Session danach freigegeben.
- * $orgNoetig = false nur fuer das eigene Konto (auth.php).
+ * $orgNoetig = false nur fuer das eigene Konto (auth.php) und den Beitritt (org.php).
  */
 function api_user(bool $sessionOffenLassen = false, bool $orgNoetig = true): array
 {
@@ -328,7 +328,7 @@ function api_user(bool $sessionOffenLassen = false, bool $orgNoetig = true): arr
     if (!$u) { fehler('Nicht angemeldet', 401); }
     csrf_pruefen();
     if ($orgNoetig && !user_freigeschaltet($u)) {
-        fehler('Dein Konto ist noch keiner Organisation zugeordnet. Ein Admin deiner Organisation muss dich zuerst aufnehmen.', 403, ['keine_org' => true]);
+        fehler('Dein Konto ist noch keiner Organisation zugeordnet. Tritt einer bei oder gründe eine.', 403, ['keine_org' => true]);
     }
     if (!$sessionOffenLassen) { session_freigeben(); }
     return $u;

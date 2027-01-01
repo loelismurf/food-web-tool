@@ -160,6 +160,7 @@ textarea.eingabe { min-height: 70px; resize: vertical; }
 .verlauf-eintrag .wann { color: var(--text-3); font-size: 13px; }
 .verlauf-eintrag pre { margin: 4px 0 0; font: 13px/1.5 inherit; white-space: pre-wrap; color: var(--text-2); }
 
+.tabelle-scroll { overflow-x: auto; }
 .admin-tabelle { width: 100%; border-collapse: collapse; font-size: 14px; }
 .admin-tabelle th, .admin-tabelle td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--rand-2); }
 .admin-tabelle th { font-size: 12px; text-transform: uppercase; color: var(--text-3); letter-spacing: .4px; }
@@ -546,3 +547,14 @@ select.eingabe.wp-woche { width: auto; padding: 6px 8px; }
 @media (max-width: 760px) {
   .shop-zahlen.vier { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* Organisation beitreten oder gruenden, Organisations-ID */
+.beitritt { max-width: 560px; margin: 0 auto; }
+.beitritt-kopf { text-align: center; margin: 4vh 0 22px; }
+.beitritt-kopf .logo { width: 56px; height: 56px; margin: 0 auto 12px; color: var(--gruen); }
+.beitritt-zeile { margin-bottom: 12px; align-items: center; }
+.beitritt-block { margin-bottom: 16px; }
+.org-id { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.org-id code { font-size: 20px; letter-spacing: 1px; }
+.org-id p { flex: 1; min-width: 220px; margin: 0; }
+.nav-zahl { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--rot); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }

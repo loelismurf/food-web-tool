@@ -28,6 +28,11 @@ function zurueck(string $art, ?string $text = null): never
     exit;
 }
 
+function zugeordnet_text(array $orgs): string
+{
+    return $orgs ? ' Du gehörst jetzt zu ' . implode(', ', array_map(static fn ($n) => "«{$n}»", $orgs)) . '.' : '';
+}
+
 set_exception_handler(static function (Throwable $e): void {
     if ($e instanceof AppFehler) { zurueck('fehler', $e->getMessage()); }
     error_log('[riko-menu] MiData: ' . $e);
@@ -103,10 +108,11 @@ if ($r['status'] !== 200 || !is_array($profil) || empty($profil['id']) || !ctype
 if ($oauth['modus'] === 'verbinden') {
     $u = aktueller_user();
     if (!$u) { zurueck('fehler', 'Deine Sitzung ist abgelaufen. Bitte anmelden und nochmals verbinden.'); }
-    midata_verbinden($u, $profil);
-    zurueck('ok', 'MiData ist verbunden. Du kannst dich jetzt auch über MiData anmelden.');
+    $orgs = midata_verbinden($u, $profil);
+    zurueck('ok', 'MiData ist verbunden. Du kannst dich jetzt auch über MiData anmelden.' . zugeordnet_text($orgs));
 }
 
 $konto = midata_konto_fuer_login($profil);
 sitzung_anmelden($konto['id']);
-zurueck('ok', $konto['neu'] ? 'Willkommen! Dein Konto wurde mit MiData angelegt.' : null);
+$text = trim(($konto['neu'] ? 'Willkommen! Dein Konto wurde mit MiData angelegt.' : '') . zugeordnet_text($konto['orgs']));
+zurueck('ok', $text !== '' ? $text : null);

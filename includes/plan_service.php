@@ -221,7 +221,7 @@ function plan_org_waehlen(array $user, $orgId): array
     if ($orgId !== null && $orgId !== '' && $orgId !== 0) { return org_pruefen((int) $orgId, $user, 'mitglied'); }
     $orgs = array_values(array_filter(orgs_fuer_user($user), static fn ($o) => $o['mitglied']));
     if (!$orgs && ist_admin($user)) { $orgs = orgs_fuer_user($user); }
-    if (!$orgs) { throw new AppFehler('Du gehörst zu keiner Organisation. Ein Admin muss dich zuerst aufnehmen.', 403); }
+    if (!$orgs) { throw new AppFehler('Du gehörst zu keiner Organisation. Tritt zuerst einer bei oder gründe eine.', 403); }
     if (count($orgs) > 1) { throw new AppFehler('Bitte die Organisation wählen'); }
     return org_pruefen($orgs[0]['id'], $user, 'mitglied');
 }

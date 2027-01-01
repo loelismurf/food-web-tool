@@ -189,6 +189,15 @@ if ($ok) {
                      WHERE u.herkunft = 'admin' AND (SELECT COUNT(*) FROM org_mitglieder om WHERE om.user_id = u.id) = 1");
             $meldungen[] = ['ok', 'Migration: Spalte users.konto_org_id angelegt'];
         }
+        // Jan 2027: Organisations-ID zum Weitergeben (Werte siehe unten) und wie ein Mitglied dazukam
+        if (spalte_fehlt('organisationen', 'kennung')) {
+            db()->exec('ALTER TABLE organisationen ADD COLUMN kennung CHAR(8) NULL AFTER name, ADD UNIQUE INDEX uq_org_kennung (kennung)');
+            $meldungen[] = ['ok', 'Migration: Spalte organisationen.kennung angelegt'];
+        }
+        if (spalte_fehlt('org_mitglieder', 'quelle')) {
+            db()->exec("ALTER TABLE org_mitglieder ADD COLUMN quelle VARCHAR(12) NOT NULL DEFAULT 'admin' AFTER rolle");
+            $meldungen[] = ['ok', 'Migration: Spalte org_mitglieder.quelle angelegt'];
+        }
     } catch (Throwable $e) {
         $ok = false;
         $meldungen[] = ['fehler', 'Migration: ' . $e->getMessage()];
@@ -217,6 +226,13 @@ if ($ok) {
     }
 }
 
+// ------------------------------------------------------------------ Organisations-IDs
+if ($ok) {
+    $ohneKennung = db_alle('SELECT id FROM organisationen WHERE kennung IS NULL');
+    foreach ($ohneKennung as $o) { db_exec('UPDATE organisationen SET kennung = ? WHERE id = ?', [org_kennung_neu(), $o['id']]); }
+    if ($ohneKennung) { $meldungen[] = ['ok', count($ohneKennung) . ' Organisation(en) mit Organisations-ID versehen']; }
+}
+
 // ------------------------------------------------------------------ E-Mail bei neuer Registrierung
 if ($ok && (registrierung_aktiv() || midata_registrierung_aktiv())) {
     $an = admin_mail_adressen();
@@ -230,6 +246,9 @@ if ($ok && midata_aktiv()) {
     $meldungen[] = env('APP_URL') === null && env('MIDATA_REDIRECT_URI') === null && $cli
         ? ['ok', 'MiData-Login aktiv. Redirect-URI: <APP_URL>/oauth/midata.php (APP_URL in der .env setzen)']
         : ['ok', 'MiData-Login aktiv, Redirect-URI: ' . midata_redirect_uri()];
+    $meldungen[] = midata_scope() === 'with_roles'
+        ? ['ok', 'MiData-Gruppen werden gelesen (Scope with_roles), Organisationen automatisch zugeordnet']
+        : ['fehler', 'Hinweis: Mit MIDATA_SCOPE=' . midata_scope() . ' liefert MiData keine Gruppen. Für die automatische Zuordnung zu Organisationen braucht es MIDATA_SCOPE=with_roles (muss für die OAuth-Applikation freigegeben sein).'];
 }
 
 // ------------------------------------------------------------------ Ausgabe

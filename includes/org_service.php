@@ -32,13 +32,16 @@ function org_pruefen(int $orgId, array $user, string $recht = 'mitglied'): array
     return $org;
 }
 
-/** Organisationen der Person (Systemadmins: alle) -> [{id, name, rolle, mitglied}] */
+/** Organisationen der Person (Systemadmins: alle) -> [{id, name, rolle, mitglied, anfragen}]; anfragen = offene, nur fuer Admins */
 function orgs_fuer_user(array $user): array
 {
-    $sql = 'SELECT o.id, o.name, o.laden, o.migros_region, om.rolle FROM organisationen o LEFT JOIN org_mitglieder om ON om.org_id = o.id AND om.user_id = ?'
+    $sql = 'SELECT o.id, o.name, o.laden, o.migros_region, om.rolle,
+                   (SELECT COUNT(*) FROM org_anfragen a JOIN users x ON x.id = a.user_id AND x.aktiv = 1 WHERE a.org_id = o.id AND a.status = \'offen\') AS offen
+            FROM organisationen o LEFT JOIN org_mitglieder om ON om.org_id = o.id AND om.user_id = ?'
         . (ist_admin($user) ? '' : ' WHERE om.user_id IS NOT NULL') . ' ORDER BY o.name, o.id';
     return array_map(static fn ($o) => ['id' => (int) $o['id'], 'name' => $o['name'], 'laden' => $o['laden'],
-        'rolle' => ist_admin($user) ? 'admin' : $o['rolle'], 'mitglied' => $o['rolle'] !== null], db_alle($sql, [$user['id']]));
+        'rolle' => ist_admin($user) ? 'admin' : $o['rolle'], 'mitglied' => $o['rolle'] !== null,
+        'anfragen' => ist_admin($user) || $o['rolle'] === 'admin' ? (int) $o['offen'] : 0], db_alle($sql, [$user['id']]));
 }
 
 /** IDs der Organisationen, in denen die Person Admin ist (ohne Systemadmin-Sonderrecht) */
@@ -67,8 +70,10 @@ function org_laden(int $orgId, array $user): array
     $org = org_pruefen($orgId, $user);
     $admin = $org['rolle'] === 'admin';
     return [
-        'org' => ['id' => $org['id'], 'name' => $org['name'], 'laden' => $org['laden'], 'migros_region' => $org['migros_region'] ?? null, 'created_at' => $org['created_at']],
+        'org' => ['id' => $org['id'], 'name' => $org['name'], 'kennung' => org_kennung_anzeige($org['kennung']), 'laden' => $org['laden'], 'migros_region' => $org['migros_region'] ?? null, 'created_at' => $org['created_at']],
         'rolle' => $org['rolle'],
+        'anfragen' => $admin ? org_anfragen_liste($orgId) : [],
+        'midata' => $admin ? ['gruppen' => org_midata_gruppen($orgId), 'vorschlaege' => org_midata_vorschlaege($orgId, $user)] : null,
         'mitglieder' => $admin ? org_mitglieder_liste($orgId, $user) : array_map(static fn ($m) => array_intersect_key($m, array_flip(['user_id', 'name', 'username', 'rolle'])), org_mitglieder_liste($orgId, $user)),
         'plaene' => array_map(static fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name'], 'start_datum' => $p['start_datum'], 'end_datum' => $p['end_datum']],
             db_alle('SELECT id, name, start_datum, end_datum FROM plaene WHERE org_id = ? ORDER BY start_datum DESC', [$orgId])),
@@ -90,17 +95,28 @@ function org_speichern(array $org, array $user, array $d): void
     verlauf(null, $user['id'], 'org_gespeichert', ['org' => $org['id'], 'name' => $name]);
 }
 
-/** Nur Systemadmins */
+/**
+ * Jede Person darf gruenden (ohne Freischaltung) und wird Admin. Systemadmins koennen mit admin_user_id eine andere
+ * Person einsetzen. midata: IDs eigener Leitungsgruppen, die gleich verknuepft werden (ungueltige werden ignoriert).
+ */
 function org_erstellen(array $user, array $d): int
 {
     $name = text_feld($d['name'] ?? '', 200, true, 'Name');
+    if (!ist_admin($user)) {
+        unset($d['admin_user_id']);
+        aktion_bremsen('gruendung|u:' . $user['id'], ORG_GRUENDEN_MAX_PRO_TAG, 86400, 'Du hast heute schon ' . ORG_GRUENDEN_MAX_PRO_TAG . ' Organisationen gegründet. Bitte morgen nochmals versuchen.');
+    }
     return db_transaktion(static function () use ($user, $name, $d) {
-        db_exec('INSERT INTO organisationen (name, created_at) VALUES (?,?)', [$name, jetzt()]);
+        db_exec('INSERT INTO organisationen (name, kennung, created_at) VALUES (?,?,?)', [$name, org_kennung_neu(), jetzt()]);
         $id = db_id();
         $adminId = !empty($d['admin_user_id']) ? (int) $d['admin_user_id'] : (int) $user['id'];
         if (!db_wert('SELECT 1 FROM users WHERE id = ?', [$adminId])) { throw new AppFehler('Benutzer nicht gefunden', 404); }
-        db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$id, $adminId, 'admin', jetzt()]);
+        org_aufnehmen($id, $adminId, 'admin', $adminId === (int) $user['id'] ? 'gruendung' : 'admin');
         verlauf(null, $user['id'], 'org_erstellt', ['org' => $id, 'name' => $name]);
+        $wahl = array_map('intval', array_filter((array) ($d['midata'] ?? []), 'is_scalar'));
+        foreach (array_intersect(array_column(midata_freie_gruppen((int) $user['id']), 'id'), $wahl) as $gid) {
+            org_midata_verknuepfen(['id' => $id], $user, $gid);
+        }
         return $id;
     });
 }
@@ -123,9 +139,9 @@ function org_mindestens_ein_admin(int $orgId): void
 }
 
 /**
- * Bestehende Person per Benutzername aufnehmen oder per user_id die Rolle eines Mitglieds aendern.
- * Aufnehmen per user_id geht nur fuer Systemadmins: Sonst liessen sich ueber die fortlaufenden IDs
- * Namen und E-Mail-Adressen aller Konten auslesen.
+ * Bestehende Person per Benutzername einladen (Systemadmins nehmen direkt auf) oder per user_id die Rolle eines
+ * Mitglieds aendern. Aufnehmen per user_id geht nur fuer Systemadmins: Sonst liessen sich ueber die fortlaufenden
+ * IDs Namen und E-Mail-Adressen aller Konten auslesen. -> eingeladen = true: wartet auf die Zusage der Person
  */
 function org_mitglied_speichern(array $org, array $user, array $d): array
 {
@@ -138,21 +154,25 @@ function org_mitglied_speichern(array $org, array $user, array $d): array
         if (!$bekannt) { throw new AppFehler('Benutzer nicht gefunden', 404); }
     } else {
         $name = trim((string) ($d['username'] ?? ''));
+        if (!ist_admin($user)) {
+            $dabei = org_einladen($org, $user, $name, $rolle);
+            return ['mitglieder' => org_mitglieder_liste($org['id'], $user), 'eingeladen' => !$dabei];
+        }
         $uid = (int) db_wert('SELECT id FROM users WHERE username = ?', [$name]);
         if (!$uid) { throw new AppFehler("Es gibt kein Konto mit dem Benutzernamen «{$name}». Neue Personen über «Neues Konto» anlegen.", 404); }
     }
     db_transaktion(static function () use ($org, $user, $uid, $rolle) {
-        db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE rolle = VALUES(rolle)', [$org['id'], $uid, $rolle, jetzt()]);
+        if (!org_aufnehmen($org['id'], $uid, $rolle, 'admin')) { db_exec('UPDATE org_mitglieder SET rolle = ? WHERE org_id = ? AND user_id = ?', [$rolle, $org['id'], $uid]); }
         org_mindestens_ein_admin($org['id']);
         verlauf(null, $user['id'], 'org_mitglied', ['org' => $org['id'], 'user_id' => $uid, 'rolle' => $rolle]);
     });
-    return org_mitglieder_liste($org['id'], $user);
+    return ['mitglieder' => org_mitglieder_liste($org['id'], $user), 'eingeladen' => false];
 }
 
 function org_mitglied_entfernen(array $org, array $user, int $uid): array
 {
     db_transaktion(static function () use ($org, $user, $uid) {
-        db_exec('DELETE FROM org_mitglieder WHERE org_id = ? AND user_id = ?', [$org['id'], $uid]);
+        org_austragen($org['id'], $uid);
         org_mindestens_ein_admin($org['id']);
         verlauf(null, $user['id'], 'org_mitglied_entfernt', ['org' => $org['id'], 'user_id' => $uid]);
     });
@@ -177,7 +197,7 @@ function org_konto_anlegen(array $org, array $user, array $d): array
         db_exec('INSERT INTO users (username, password_hash, display_name, email, role, aktiv, konto_org_id, created_at) VALUES (?,?,?,?,?,1,?,?)',
             [$username, password_hash($pw, PASSWORD_DEFAULT), $name, $email, 'user', $org['id'], jetzt()]);
         $uid = db_id();
-        db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$org['id'], $uid, $rolle, jetzt()]);
+        org_aufnehmen($org['id'], $uid, $rolle, 'admin');
         verlauf(null, $user['id'], 'org_konto_angelegt', ['org' => $org['id'], 'user_id' => $uid, 'username' => $username]);
     });
     return org_mitglieder_liste($org['id'], $user);
