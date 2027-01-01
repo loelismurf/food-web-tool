@@ -161,7 +161,7 @@ function lesezeichenQuelle(A) {
       k.push({ href: h, text: x, label: c.getAttribute('aria-label') || '' });
     });
     var pt = [].slice.call(doc.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]'), 0, 20).map(function (e) { return (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100); }).filter(Boolean);
-    return { v: 4, id: Math.random().toString(36).slice(2), url: url.split('#')[0], titel: doc.title, h1: ((doc.querySelector('h1') || {}).textContent || '').trim(),
+    return { v: 5, id: Math.random().toString(36).slice(2), url: url.split('#')[0], titel: doc.title, h1: ((doc.querySelector('h1') || {}).textContent || '').trim(),
       ld: ld.slice(0, 600), k: k.slice(0, 1000), l: Array.from(l).slice(0, 1500), preis_texte: pt };
   };
 
@@ -297,12 +297,12 @@ function lesezeichenQuelle(A) {
     zeige('Automatisch: Seite ' + (lauf.seiten + 1) + ' wird gelesen …\nBisher ' + lauf.seiten + ' Seiten, ' + lauf.produkte + ' Produkte (' + lauf.neu + ' neu), ' + min + ' min.\nDiesen Tab offen und im Vordergrund lassen.', [['⏸ Anhalten', anhalten]], url);
     var lesenFn = lauf.lesen === 'fetch' ? perFetch : perRahmen;
     lesenFn(url).then(function (d) {
-      if (d && d.leer) return senden({ v: 4, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: d.leer });
+      if (d && d.leer) return senden({ v: 5, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: d.leer });
       return senden(d);
     }, function (e) {
       if (e instanceof Pruefung) throw e;
       if (e && e.message === 'gestoppt') throw e;
-      return senden({ v: 4, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: String(e && e.message || e) });
+      return senden({ v: 5, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: String(e && e.message || e) });
     }).then(function (a) {
       if (a.fehler) { lauf.aktiv = false; zeige('⚠ ' + a.fehler, [['▶ Nochmals versuchen', function () { lauf.aktiv = true; schleife(url); }, true], ['Schliessen', zu]]); return; }
       lauf.seiten++;
@@ -361,6 +361,13 @@ function lesezeichenQuelle(A) {
     };
     schritt();
   };
+  // Knopf «Automatisch weiter» im Riko-Fenster: {riko_befehl: 'weiter' | 'alles'} (nur vom Ursprung der App, nur an die aktuelle Box)
+  window.addEventListener('message', function (e) {
+    if (e.origin !== O || !e.data || !e.data.riko_befehl || !box.isConnected) return;
+    w.postMessage({ riko_befehl_ok: true }, O);
+    if (lauf.aktiv) return;
+    if (e.data.riko_befehl === 'alles') einzeln(true); else starten();
+  });
   einzeln();
 }
 export function lesezeichenUrl() {
@@ -396,6 +403,7 @@ function shopFuerHost(host) {
 
 // Antworten pro Import-ID (das Lesezeichen sendet wiederholt, bis die App antwortet)
 const IMPORTE = new Map();
+let LADEN_TAB = null; // {win, origin}: Tab mit dem Lesezeichen (letzter Import)
 window.addEventListener('message', async (e) => {
   const d = e.data?.riko_import;
   if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !e.source) return;
@@ -407,10 +415,32 @@ window.addEventListener('message', async (e) => {
   if (!S.me.user) { antworte({ fehler: 'Bitte zuerst in der App anmelden und dann nochmals klicken.' }); return; }
   if (IMPORTE.has(d.id)) { const a = IMPORTE.get(d.id); if (a) antworte(a); return; }
   IMPORTE.set(d.id, null);
+  LADEN_TAB = { win: e.source, origin: e.origin };
   const a = await importAusfuehren(d);
   IMPORTE.set(d.id, a);
   antworte(a);
 });
+
+/** Dem Lesezeichen im Tab des Ladens sagen, dass es automatisch weiterlesen soll, und den Tab nach vorne holen */
+function ladenTabStarten(befehl, name, btn) {
+  const t = LADEN_TAB;
+  const fehlt = () => { spinnerBtn(btn, false); toast(`Der Tab von ${name} antwortet nicht. Bitte dort das Lesezeichen nochmals anklicken.`, 'fehler', 9000); };
+  if (!t || t.win.closed) { fehlt(); return; }
+  spinnerBtn(btn, true);
+  let ok = false;
+  const h = (e) => {
+    if (e.source !== t.win || e.origin !== t.origin || !e.data?.riko_befehl_ok) return;
+    ok = true;
+    window.removeEventListener('message', h);
+    const el = $('#imp-auto-text');
+    if (el) el.innerHTML = `<b>Läuft automatisch im Tab von ${esc(name)}.</b> Falls er nicht von selbst nach vorne kommt, bitte dorthin wechseln: Im Hintergrund liest er nur langsam.`;
+  };
+  window.addEventListener('message', h);
+  t.win.postMessage({ riko_befehl: befehl }, t.origin);
+  // focus() wechselt in Chrome den Tab nicht, window.open mit dem Namen aus dem Lesezeichen schon (leere Adresse = nicht neu laden)
+  try { const x = window.open('', 'riko_shop'); if (x && x !== t.win) x.close(); } catch { /* Browser erlaubt es nicht */ }
+  setTimeout(() => { if (!ok) { window.removeEventListener('message', h); fehlt(); } }, 5000);
+}
 
 /** Route #/preisimport: wartet auf das Lesezeichen. Alte Lesezeichen (Daten im Link) erst nach Bestaetigung. */
 export async function zeigeImport(code) {
@@ -457,23 +487,27 @@ async function importAusfuehren(daten) {
     const moeglich = !!frei && !belegt && istAdmin();
     const hinweis = belegt ? 'Gerade läuft ein Server-Sync. Bitte ihn unter Admin › Crawler zuerst beenden, um alle Seiten im Browser zu lesen.'
       : frei && !istAdmin() ? 'Alle Seiten automatisch lesen können nur Admins von Riko.' : '';
-    const alt = (daten.v || 0) < 4;
+    const alt = (daten.v || 0) < 5;
+    const auto = !alt && !!(s?.weiter || moeglich);
+    const autoText = s ? 'Automatisch weiter' : 'Ganzes Sortiment lesen';
     app.innerHTML = `
       <div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1>
         <div class="unter">${shopPill(r.shop.code)} ${esc(daten.titel || daten.url)}</div></div>
         <div class="aktionen"><a class="btn" href="#/preise">Zur Preisübersicht</a></div></div>
       <div class="hinweis ok" style="margin-bottom:14px"><div><b>${r.produkte.length} Produkt${r.produkte.length === 1 ? '' : 'e'} gespeichert</b> (${r.neu} neu, ${r.aktualisiert} aktualisiert)${r.zugeordnet ? ` · ${r.zugeordnet} automatisch Artikeln zugeordnet` : ''}.
         <div class="unter">${s?.weiter || moeglich ? '' : 'Weitere Seiten: Seite des Ladens öffnen und das Lesezeichen erneut anklicken.'}${hinweis ? ` ${esc(hinweis)}` : ''}</div></div></div>
-      ${!alt && (s?.weiter || moeglich) ? `<div class="hinweis info" style="margin-bottom:14px"><div>${daten.auto ? `<b>Läuft automatisch im Tab von ${esc(r.shop.name)}.</b> Jenen Tab im Vordergrund lassen und dieses Fenster nicht schliessen.` : `<b>Automatisch weiter geht es im Tab von ${esc(r.shop.name)}:</b> Dorthin zurückwechseln und in der Riko-Box unten rechts «▶ ${s ? 'Automatisch weiter' : 'Ganzes Sortiment lesen'}» anklicken. Beide Fenster offen lassen.`}</div></div>` : ''}
+      ${auto ? `<div class="hinweis info" style="margin-bottom:14px"><div id="imp-auto-text">${daten.auto ? `<b>Läuft automatisch im Tab von ${esc(r.shop.name)}.</b> Jenen Tab im Vordergrund lassen und dieses Fenster nicht schliessen.`
+        : `<button class="btn primaer" id="imp-auto">▶ ${autoText}</button><div class="unter" style="margin-top:6px">Liest die Kategorien nacheinander im Tab von ${esc(r.shop.name)}, vorerst nur Lebensmittel. Anderen Bereich wählen: dort in der Riko-Box unten rechts. Beide Fenster offen lassen.</div>`}</div></div>` : ''}
       ${alt ? `<div class="hinweis warn" style="margin-bottom:14px"><div><b>Dein Lesezeichen ist veraltet.</b> Bitte das alte löschen und dieses in die Lesezeichenleiste ziehen, sonst fehlen die Knöpfe für das automatische Lesen: ${lesezeichenKnopf()}</div></div>` : ''}
       ${s ? `<section class="karte pad" style="margin-bottom:14px">
         <div class="zeile-flex"><h2 style="margin:0">Browser-Sync ${esc(r.shop.name)}</h2><span class="spacer"></span><span class="unter">${s.fertig} von ${s.fertig + s.offen} Seiten</span></div>
         <div class="balken"><span style="width:${Math.round((100 * s.fertig) / Math.max(1, s.fertig + s.offen))}%"></span></div>
-        ${s.weiter ? `<p class="unter">Nächste Seite: ${esc(s.weiter)}</p><button class="btn primaer" id="imp-weiter">Nächste Seite öffnen →</button>` : '<p><b>Der Sync ist fertig.</b></p>'}
+        ${s.weiter ? `<p class="unter">Nächste Seite: ${esc(s.weiter)}</p>${daten.auto ? '' : `<button class="btn ${auto ? 'klein' : 'primaer'}" id="imp-weiter">${auto ? 'Nur nächste Seite öffnen' : 'Nächste Seite öffnen →'}</button>`}` : '<p><b>Der Sync ist fertig.</b></p>'}
       </section>` : ''}
       <div class="karte tabelle-scroll">${r.produkte.length ? produktTabelle(r.produkte) : '<div class="leer">Keine Produkte auf dieser Seite (nur Kategorie-Links).</div>'}</div>`;
     produktTabelleVerdrahten(app, r.produkte);
     lesezeichenVerdrahten(app);
+    if ($('#imp-auto')) $('#imp-auto').onclick = (e) => ladenTabStarten(s ? 'weiter' : 'alles', r.shop.name, e.currentTarget);
     if ($('#imp-weiter')) $('#imp-weiter').onclick = () => window.open(s.weiter, 'riko_shop');
     return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null, lesen: s?.lesen || null, pause: s?.pause || null, sync_moeglich: moeglich, hinweis };
   } catch (e) {
