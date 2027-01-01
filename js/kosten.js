@@ -1,7 +1,7 @@
 // Plan-Tabs «Kosten» (pro Menue, pro Tag, Hochrechnung Lager) und «Bestellliste» (pro Laden)
 import { $, $$, esc, api, toast, dPlus, datum, datumKurz, wochentag, zeit } from './core.js';
 import { mengeText, zahlText } from './mengen.js';
-import { shopsLaden, shopPill, chf, artikelZuordnenDialog, planShops, planShopsText } from './preise.js';
+import { shopsLaden, shopPill, chf, artikelZuordnenDialog, planShops, planShopsText, produktLink } from './preise.js';
 
 const tagText = (plan, t) => `${wochentag(dPlus(plan.start_datum, t))} ${datumKurz(dPlus(plan.start_datum, t))}`;
 // Nur die Laeden des Plans (plus «Eigener Laden»)
@@ -65,7 +65,7 @@ export async function kostenRendern(P, kannPlanen) {
       const m = k.mahlzeiten.find((x) => x.id === Number(tr.dataset.mz));
       tr.insertAdjacentHTML('afterend', `<tr class="mz-detail"><td colspan="5"><table class="mengen-tabelle"><tbody>${m.zeilen.map((z) => `<tr>
           <td class="r">${esc(mengeText(z.menge, z.einheit))}</td><td>${esc(z.name)} <span class="unter">${esc(z.quelle)}</span></td>
-          <td>${z.produkt ? `${shopPill(z.produkt.shop)} <span class="unter">${esc(z.produkt.name)} ${z.produkt.packung_menge ? esc(mengeText(z.produkt.packung_menge, z.produkt.packung_einheit)) : ''} à ${chf(z.produkt.preis)}</span>` : `<button class="btn klein" data-zu2="${z.artikel_id}" data-n="${esc(z.name)}">${esc(z.grund)} – zuordnen</button>`}</td>
+          <td>${z.produkt ? `${shopPill(z.produkt.shop)} <span class="unter">${produktLink(z.produkt, esc(z.produkt.name))} ${z.produkt.packung_menge ? esc(mengeText(z.produkt.packung_menge, z.produkt.packung_einheit)) : ''} à ${chf(z.produkt.preis)}</span>` : `<button class="btn klein" data-zu2="${z.artikel_id}" data-n="${esc(z.name)}">${esc(z.grund)} – zuordnen</button>`}</td>
           <td class="r">${z.kosten !== null ? (z.ungefaehr ? 'ca. ' : '') + chf(z.kosten) : '–'}</td></tr>`).join('')}</tbody></table></td></tr>`);
       $$('[data-zu2]', ziel).forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); await artikelZuordnenDialog({ id: Number(b.dataset.zu2), name: b.dataset.n }, plan); kostenRendern(P, kannPlanen); }; });
     };
@@ -106,7 +106,7 @@ export async function bestelllisteRendern(P) {
           <td><input type="checkbox" class="bl-check" aria-label="erledigt"></td>
           <td>${esc(p.name)}</td>
           <td class="r nowrap">${p.ungefaehr ? 'ca. ' : ''}${esc(p.bedarf_text)}${p.zusaetzlich.length ? `<div class="unter">+ ${esc(p.zusaetzlich.join(' + '))} (nicht umrechenbar)</div>` : ''}</td>
-          <td>${esc(p.produkt.marke ? p.produkt.marke + ' ' : '')}${esc(p.produkt.name)}${p.produkt.url ? ` <a href="${esc(p.produkt.url)}" target="_blank" rel="noopener" class="unter">↗</a>` : ''}
+          <td>${produktLink(p.produkt, esc((p.produkt.marke ? p.produkt.marke + ' ' : '') + p.produkt.name))}
             <div class="unter">${p.produkt.packung_menge ? esc(mengeText(p.produkt.packung_menge, p.produkt.packung_einheit)) + ' · ' : ''}Nr. ${esc(p.produkt.nummer)}${p.produkt.status !== 'ok' ? ' · Preis evtl. veraltet' : ''}</div></td>
           <td class="r"><b>${p.packungen}</b></td>
           <td class="r">${chf(p.produkt.preis)}</td>

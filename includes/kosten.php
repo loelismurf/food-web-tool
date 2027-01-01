@@ -203,7 +203,7 @@ function plan_kosten(int $planId, array $user, ?string $laden): array
                 $k = $wahl['menge_basis'] * $wahl['preis_pro_basis'];
                 $zeile['kosten'] = round($k, 4);
                 $zeile['produkt'] = ['id' => $wahl['produkt']['id'], 'shop' => $wahl['produkt']['shop'], 'name' => $wahl['produkt']['name'], 'preis' => $wahl['produkt']['preis'],
-                    'packung_menge' => $wahl['produkt']['packung_menge'], 'packung_einheit' => $wahl['produkt']['packung_einheit']];
+                    'packung_menge' => $wahl['produkt']['packung_menge'], 'packung_einheit' => $wahl['produkt']['packung_einheit'], 'url' => $wahl['produkt']['url']];
                 $zeile['ungefaehr'] = $wahl['ungefaehr'];
                 $proMahlzeit[$mid]['kosten'] += $k;
                 $proMahlzeit[$mid]['ungefaehr'] = $proMahlzeit[$mid]['ungefaehr'] || $wahl['ungefaehr'];

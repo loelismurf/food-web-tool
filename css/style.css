@@ -496,6 +496,8 @@ select.eingabe.wp-woche { width: auto; padding: 6px 8px; }
 .chip { border: 1px solid var(--rand); background: #fff; border-radius: 999px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 13px; }
 .chip:hover { background: var(--gruen-hell-2); }
 .produkt-tabelle tr[data-produkt] { cursor: pointer; }
+.produkt-link { color: inherit; text-decoration: underline; text-decoration-color: var(--rand); text-underline-offset: 3px; }
+.produkt-link:hover { text-decoration-color: currentColor; }
 .produkt-tabelle tr[data-produkt]:hover td { background: var(--gruen-hell-2); }
 .za-liste { display: flex; flex-direction: column; gap: 4px; }
 .za-zeile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--rand-2); }

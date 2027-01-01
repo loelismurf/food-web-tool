@@ -35,11 +35,15 @@ function grundpreis(p) {
   return `${chf((p.preis / p.packung_menge) * basis)}/${basis === 1000 ? (p.packung_einheit === 'g' ? 'kg' : 'l') : '100 ' + p.packung_einheit}`;
 }
 const produktText = (p) => `${p.marke && !p.name.toLowerCase().includes(p.marke.toLowerCase()) ? esc(p.marke) + ' ' : ''}${esc(p.name)}`;
+/** Produktname als Link zur Produktseite des Ladens (oeffnet der Browser der Person, kein Abruf durch den Server) */
+export const produktLink = (p, text = produktText(p)) => (/^https:\/\//i.test(p.url || '')
+  ? `<a class="produkt-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="Produkt beim Laden öffnen">${text} <span aria-hidden="true">↗</span></a>` : text);
 
 // ======================================================================= Lesezeichen (Browser-Import)
 // Laeuft im Browser auf der Seite des Ladens, die man selbst geoeffnet hat. Es liest schema.org-Produkte,
 // Produktkacheln, eingebettete Produktdaten (Coop) und Kategorie-Links und schickt sie per postMessage an das
 // App-Fenster (nur an den Ursprung der App; ein direkter fetch zur App scheitert an der CSP der Laeden).
+// Laeuft kein Browser-Sync, kann ihn ein Admin direkt im Lesezeichen starten («Ganzes Sortiment lesen», sync_start).
 // Waehrend eines Browser-Syncs antwortet die App mit der naechsten Seite. «Automatisch» arbeitet dann die
 // Warteschlange im selben Tab ab: Coop-Seiten per fetch (gleicher Ursprung, eigene Browser-Sitzung),
 // Migros-Seiten (SPA) in einem kleinen iframe. Feste Pause zwischen den Seiten. Zeigt der Laden eine Pruefung
@@ -157,13 +161,14 @@ function lesezeichenQuelle(A) {
       k.push({ href: h, text: x, label: c.getAttribute('aria-label') || '' });
     });
     var pt = [].slice.call(doc.querySelectorAll('[class*="price"],[class*="weight"],[class*="quantity"]'), 0, 20).map(function (e) { return (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100); }).filter(Boolean);
-    return { v: 3, id: Math.random().toString(36).slice(2), url: url.split('#')[0], titel: doc.title, h1: ((doc.querySelector('h1') || {}).textContent || '').trim(),
+    return { v: 4, id: Math.random().toString(36).slice(2), url: url.split('#')[0], titel: doc.title, h1: ((doc.querySelector('h1') || {}).textContent || '').trim(),
       ld: ld.slice(0, 600), k: k.slice(0, 1000), l: Array.from(l).slice(0, 1500), preis_texte: pt };
   };
 
   // An die App schicken (wiederholt, bis sie antwortet) -> Antwort {anzahl, neu, sync, weiter, lesen, pause} | {fehler}
   var senden = function (d) {
     d.max_prio = lauf.maxPrio;
+    d.auto = lauf.aktiv;
     return new Promise(function (fertig) {
       var ok = false;
       var versuche = 0;
@@ -270,6 +275,11 @@ function lesezeichenQuelle(A) {
       kn.push(prioWahl());
       kn.push(['Neu prüfen', function () { einzeln(); }]);
     } else if (a.sync) text += '\nDer Sync ist fertig.';
+    else if (a.sync_moeglich) {
+      text += '\nDas war nur diese eine Seite. Riko kann auch alle Kategorien nacheinander lesen.';
+      kn.push(['▶ Ganzes Sortiment lesen', function () { einzeln(true); }, true]);
+      kn.push(prioWahl());
+    } else if (a.hinweis) text += '\n' + a.hinweis;
     kn.push(['Schliessen', zu]);
     zeige(text, kn, lauf.weiter ? 'Nächste: ' + lauf.weiter : '');
   };
@@ -287,12 +297,12 @@ function lesezeichenQuelle(A) {
     zeige('Automatisch: Seite ' + (lauf.seiten + 1) + ' wird gelesen …\nBisher ' + lauf.seiten + ' Seiten, ' + lauf.produkte + ' Produkte (' + lauf.neu + ' neu), ' + min + ' min.\nDiesen Tab offen und im Vordergrund lassen.', [['⏸ Anhalten', anhalten]], url);
     var lesenFn = lauf.lesen === 'fetch' ? perFetch : perRahmen;
     lesenFn(url).then(function (d) {
-      if (d && d.leer) return senden({ v: 3, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: d.leer });
+      if (d && d.leer) return senden({ v: 4, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: d.leer });
       return senden(d);
     }, function (e) {
       if (e instanceof Pruefung) throw e;
       if (e && e.message === 'gestoppt') throw e;
-      return senden({ v: 3, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: String(e && e.message || e) });
+      return senden({ v: 4, id: Math.random().toString(36).slice(2), url: url, ld: [], k: [], l: [], fehler: String(e && e.message || e) });
     }).then(function (a) {
       if (a.fehler) { lauf.aktiv = false; zeige('⚠ ' + a.fehler, [['▶ Nochmals versuchen', function () { lauf.aktiv = true; schleife(url); }, true], ['Schliessen', zu]]); return; }
       lauf.seiten++;
@@ -323,7 +333,8 @@ function lesezeichenQuelle(A) {
   };
 
   // Erste Seite: die offene Seite durchscrollen, bis keine neuen Links mehr nachladen (hoechstens 15 s), dann senden
-  var einzeln = function () {
+  // alles = true: zuerst einen Browser-Sync starten und danach gleich automatisch weiterlesen
+  var einzeln = function (alles) {
     zeige('Seite wird gelesen …');
     var anzahl = -1;
     var gleich = 0;
@@ -335,11 +346,13 @@ function lesezeichenQuelle(A) {
       if (gleich >= 3 || Date.now() - t0 > 15000) {
         window.scrollTo(0, y0);
         var d = lesen(document, location.href);
+        if (alles === true) d.sync_start = true;
         var n = Math.max(d.ld.length, d.k.length);
         zeige(n + ' Produkte gefunden – werden an die App übertragen …');
         senden(d).then(function (a) {
           if (a.fehler) { zeige('⚠ ' + a.fehler, [['Schliessen', zu]]); return; }
           bereit(a, ergebnisText(a));
+          if (alles === true && lauf.weiter) starten();
         });
         return;
       }
@@ -428,16 +441,31 @@ async function importAusfuehren(daten) {
   app.innerHTML = '<div class="lade"><span class="spinner"></span> Produkte werden übernommen …</div>';
   await shopsLaden();
   try {
+    if (daten.sync_start && istAdmin()) {
+      const code = shopFuerHost(hostVon(daten.url))?.code;
+      // 409 = es laeuft schon einer: dann einfach dort weitermachen
+      try { await api('api/crawler.php?aktion=sync_starten', { body: { shop: code, modus: 'browser' } }); } catch (e) { if (e.status !== 409) throw e; }
+    }
     const r = await api('api/preise.php?aktion=import', { body: { daten } });
     SHOPS = null;
     await shopsLaden();
     const s = r.sync;
+    // Kein Browser-Sync aktiv: anbieten, das ganze Sortiment zu lesen (nur Admins duerfen ihn starten)
+    const info = SHOPS.find((x) => x.code === r.shop.code);
+    const frei = !s && info?.browser_sync;
+    const belegt = frei && ['laeuft', 'pausiert'].includes(info.sync?.status);
+    const moeglich = !!frei && !belegt && istAdmin();
+    const hinweis = belegt ? 'Gerade läuft ein Server-Sync. Bitte ihn unter Admin › Crawler zuerst beenden, um alle Seiten im Browser zu lesen.'
+      : frei && !istAdmin() ? 'Alle Seiten automatisch lesen können nur Admins von Riko.' : '';
+    const alt = (daten.v || 0) < 4;
     app.innerHTML = `
       <div class="b-kopf"><div><div class="unter"><a href="#/preise">Preise</a> ›</div><h1>Browser-Import</h1>
         <div class="unter">${shopPill(r.shop.code)} ${esc(daten.titel || daten.url)}</div></div>
         <div class="aktionen"><a class="btn" href="#/preise">Zur Preisübersicht</a></div></div>
       <div class="hinweis ok" style="margin-bottom:14px"><div><b>${r.produkte.length} Produkt${r.produkte.length === 1 ? '' : 'e'} gespeichert</b> (${r.neu} neu, ${r.aktualisiert} aktualisiert)${r.zugeordnet ? ` · ${r.zugeordnet} automatisch Artikeln zugeordnet` : ''}.
-        <div class="unter">Weitere Seiten: Seite des Ladens öffnen und das Lesezeichen erneut anklicken.</div></div></div>
+        <div class="unter">${s?.weiter || moeglich ? '' : 'Weitere Seiten: Seite des Ladens öffnen und das Lesezeichen erneut anklicken.'}${hinweis ? ` ${esc(hinweis)}` : ''}</div></div></div>
+      ${!alt && (s?.weiter || moeglich) ? `<div class="hinweis info" style="margin-bottom:14px"><div>${daten.auto ? `<b>Läuft automatisch im Tab von ${esc(r.shop.name)}.</b> Jenen Tab im Vordergrund lassen und dieses Fenster nicht schliessen.` : `<b>Automatisch weiter geht es im Tab von ${esc(r.shop.name)}:</b> Dorthin zurückwechseln und in der Riko-Box unten rechts «▶ ${s ? 'Automatisch weiter' : 'Ganzes Sortiment lesen'}» anklicken. Beide Fenster offen lassen.`}</div></div>` : ''}
+      ${alt ? `<div class="hinweis warn" style="margin-bottom:14px"><div><b>Dein Lesezeichen ist veraltet.</b> Bitte das alte löschen und dieses in die Lesezeichenleiste ziehen, sonst fehlen die Knöpfe für das automatische Lesen: ${lesezeichenKnopf()}</div></div>` : ''}
       ${s ? `<section class="karte pad" style="margin-bottom:14px">
         <div class="zeile-flex"><h2 style="margin:0">Browser-Sync ${esc(r.shop.name)}</h2><span class="spacer"></span><span class="unter">${s.fertig} von ${s.fertig + s.offen} Seiten</span></div>
         <div class="balken"><span style="width:${Math.round((100 * s.fertig) / Math.max(1, s.fertig + s.offen))}%"></span></div>
@@ -445,8 +473,9 @@ async function importAusfuehren(daten) {
       </section>` : ''}
       <div class="karte tabelle-scroll">${r.produkte.length ? produktTabelle(r.produkte) : '<div class="leer">Keine Produkte auf dieser Seite (nur Kategorie-Links).</div>'}</div>`;
     produktTabelleVerdrahten(app, r.produkte);
+    lesezeichenVerdrahten(app);
     if ($('#imp-weiter')) $('#imp-weiter').onclick = () => window.open(s.weiter, 'riko_shop');
-    return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null, lesen: s?.lesen || null, pause: s?.pause || null };
+    return { anzahl: r.produkte.length, neu: r.neu, sync: s ? { fertig: s.fertig, offen: s.offen } : null, weiter: s?.weiter || null, lesen: s?.lesen || null, pause: s?.pause || null, sync_moeglich: moeglich, hinweis };
   } catch (e) {
     app.innerHTML = `<div class="hinweis fehler">${esc(e.message)}</div><p><a href="#/preise">Zur Preisübersicht</a></p>`;
     return { fehler: e.message };
@@ -543,7 +572,7 @@ function produktTabelle(produkte, mitArtikel = false) {
     <thead><tr><th>Laden</th><th>Produkt</th><th class="r">Packung</th><th class="r">Preis</th><th>Stand</th>${mitArtikel ? '<th>Artikel</th>' : ''}</tr></thead>
     <tbody>${produkte.map((p) => `<tr data-produkt="${p.id}">
       <td>${shopPill(p.shop)}</td>
-      <td>${produktText(p)}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter" title="Beim Laden öffnen">↗</a>` : ''}<div class="unter">${esc(p.nummer)}</div></td>
+      <td>${produktLink(p)}<div class="unter">${esc(p.nummer)}</div></td>
       <td class="r nowrap">${esc(packungText(p))}<div class="unter">${esc(grundpreis(p))}</div></td>
       <td class="r nowrap"><b>${chf(p.preis)}</b></td>
       <td>${p.status !== 'ok' ? statusPill(p.status) + ' ' : ''}<span class="unter">${p.preis_at ? esc(alter(p.preis_at)) + ' · ' + esc(QUELLE_TEXT[p.quelle] || p.quelle) : ''}</span></td>
@@ -594,6 +623,7 @@ export async function produktDialog(p, ziel = {}, nurShops = null) {
     inhalt: `
       ${neu ? `<div class="feld"><label>Laden</label><select class="eingabe" id="pd-shop">${SHOPS.filter((s) => !nurShops || nurShops.includes(s.code)).map((s) => `<option value="${esc(s.code)}" ${s.code === d.shop ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
         <span class="hilfe">«Eigener Laden» für Bäckerei, Metzgerei, Grosshandel … Für Coop/Migros/Aldi besser «Produkt per Link».</span></div>` : ''}
+      ${!neu && d.url ? `<p style="margin:0 0 12px">${produktLink(d, `Produkt bei ${esc(shopVon(d.shop).name)} öffnen`)}</p>` : ''}
       ${!neu && d.status !== 'ok' && d.meldung ? `<div class="hinweis warn" style="margin-bottom:12px">${statusPill(d.status)} ${esc(d.meldung)}</div>` : ''}
       <div class="raster-2">
         <div class="feld"><label>Produktname</label><input class="eingabe" id="pd-name" value="${esc(d.name)}"></div>
@@ -677,7 +707,7 @@ export async function artikelZuordnenDialog(a, plan = null) {
       <h3>Zugeordnet</h3>
       ${zu.length ? `<div class="za-liste">${zu.map((p) => `<div class="za-zeile">
           ${shopPill(p.shop)}
-          <div class="za-name">${produktText(p)} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter">↗</a>` : ''}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · ${p.art === 'auto' ? 'automatisch' : 'von Hand'}${p.status !== 'ok' ? ' · ' + statusPill(p.status) : ''}</div></div>
+          <div class="za-name">${produktLink(p)}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · ${p.art === 'auto' ? 'automatisch' : 'von Hand'}${p.status !== 'ok' ? ' · ' + statusPill(p.status) : ''}</div></div>
           <b class="nowrap">${chf(p.preis)}</b>
           <button class="mini stern ${p.bevorzugt ? 'an' : ''}" data-stern="${p.id}" title="Bevorzugt in diesem Laden">★</button>
           <button class="mini" data-prod="${p.id}" title="Preis bearbeiten">✎</button>
@@ -692,7 +722,7 @@ export async function artikelZuordnenDialog(a, plan = null) {
       <input class="eingabe" id="za-suche" placeholder="Anders suchen, z.B. «Butterzopf» …" value="${esc(suche)}">
       <div class="za-liste" style="margin-top:8px">${vor.length ? vor.map((p) => `<div class="za-zeile">
           ${shopPill(p.shop)}
-          <div class="za-name">${produktText(p)} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="unter">↗</a>` : ''}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · Übereinstimmung ${Math.round(p.punkte * 100)}%</div></div>
+          <div class="za-name">${produktLink(p)}<div class="unter">${esc(packungText(p))}${grundpreis(p) ? ' · ' + esc(grundpreis(p)) : ''} · Übereinstimmung ${Math.round(p.punkte * 100)}%</div></div>
           <b class="nowrap">${chf(p.preis)}</b>
           <button class="btn klein" data-dazu="${p.id}">Zuordnen</button>
         </div>`).join('') : '<div class="unter leer-klein">Keine passenden Produkte im Speicher. Produkt per Link hinzufügen, mit dem Lesezeichen eine Seite des Ladens importieren oder den Preis von Hand erfassen.</div>'}</div>
