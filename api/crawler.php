@@ -7,7 +7,7 @@
  * GET  ?aktion=urls&shop=&status=                -> Warteschlange des neuesten Syncs
  * GET  ?aktion=listen&shop=                      -> Listen (Kategorieseiten) fuer die taegliche Aktualisierung
  * GET  ?aktion=laeufe&shop=                      -> letzte Preisaktualisierungen
- * POST ?aktion=sync_starten      {shop}
+ * POST ?aktion=sync_starten      {shop, modus?}   modus 'browser' = im eigenen Browser lesen (Lesezeichen), wenn der Server gesperrt ist
  * POST ?aktion=sync_schritt      {shop}          arbeitet ~20 s an einem laufenden Server-Sync
  * POST ?aktion=sync_steuern      {shop, aktion: pausieren|fortsetzen|abbrechen}
  * POST ?aktion=url_ueberspringen {id}
@@ -73,7 +73,7 @@ switch ($aktion) {
 
     case 'sync_starten':
         nur_post();
-        sync_starten($shop, $u);
+        sync_starten($shop, $u, isset($e['modus']) ? (string) $e['modus'] : null);
         json_antwort(crawler_laden($shop));
 
     case 'sync_schritt':

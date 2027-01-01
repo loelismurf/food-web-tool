@@ -10,7 +10,8 @@
  * Modus «server»: Sitemaps (Katalog ohne Preis, Name aus der URL) und Kategorieseiten (Produkte mit Preis,
  *   Links auf weitere Kategorien und Folgeseiten). Am Ende werden die Kategorieseiten als Listen fuer die
  *   taegliche Preisaktualisierung eingetragen.
- * Modus «browser»: Der Server liest hoechstens die Sitemap. Die Listenseiten in der Warteschlange oeffnet
+ * Modus «browser» (auch als Rueckweg, wenn ein Laden mit Server-Sync den Server sperrt: browser_start() im Modul):
+ *   Der Server liest hoechstens die Sitemap. Die Listenseiten in der Warteschlange oeffnet
  *   man im eigenen Browser und liest sie mit dem Lesezeichen ein (browser_import -> sync_browser_seite).
  *   Kein Abruf ueber den Server, kein Umgehen von Bot-Schutz.
  */
@@ -213,16 +214,25 @@ function sync_url_merken(int $syncId, string $url, string $art, int $prio = 5): 
     return $neu;
 }
 
-function sync_starten(string $shop, array $user): array
+/** $modus: null = Modus des Ladens; 'browser' = im eigenen Browser lesen, auch wenn der Laden sonst ueber den Server laeuft */
+function sync_starten(string $shop, array $user, ?string $modus = null): array
 {
     $m = shop_modul($shop);
-    $modus = $m->sync_modus();
-    if ($modus === '') { throw new AppFehler('Für ' . $m->name() . ' gibt es keinen Sync (Preise von Hand)'); }
+    $standard = $m->sync_modus();
+    if ($standard === '') { throw new AppFehler('Für ' . $m->name() . ' gibt es keinen Sync (Preise von Hand)'); }
+    $modus ??= $standard;
+    if ($modus === $standard) {
+        $start = $m->sync_start();
+    } elseif ($modus === 'browser' && $m->browser_start()) {
+        $start = array_map(static fn ($url) => [$url, 'liste'], $m->browser_start());
+    } else {
+        throw new AppFehler('Diesen Sync gibt es für ' . $m->name() . ' nicht');
+    }
     if (sync_laufend($shop)) { throw new AppFehler('Für ' . $m->name() . ' läuft bereits ein Sync', 409); }
-    db_transaktion(static function () use ($m, $modus, $user) {
+    db_transaktion(static function () use ($m, $modus, $start, $user) {
         db_exec('INSERT INTO shop_syncs (shop, modus, status, gestartet_von, gestartet_at) VALUES (?,?,?,?,?)', [$m->code(), $modus, 'laeuft', $user['id'], jetzt()]);
         $id = db_id();
-        foreach ($m->sync_start() as [$url, $art]) { sync_url_merken($id, $url, $art, $art === 'sitemap' ? 0 : $m->sync_prioritaet($url)); }
+        foreach ($start as [$url, $art]) { sync_url_merken($id, $url, $art, $art === 'sitemap' ? 0 : $m->sync_prioritaet($url)); }
         verlauf(null, $user['id'], 'sync_gestartet', ['shop' => $m->code(), 'modus' => $modus]);
     });
     return sync_status($shop);
@@ -299,7 +309,7 @@ function sync_abarbeiten(array $s, float $maxSek, ?callable $log): array
         } catch (ShopGesperrt $e) {
             db_exec('UPDATE shop_sync_urls SET status = ?, meldung = ?, erledigt_at = ? WHERE id = ?', ['gesperrt', mb_substr($e->getMessage(), 0, 500), jetzt(), $u['id']]);
             db_exec("UPDATE shop_syncs SET status = 'gesperrt', meldung = ?, beendet_at = ?, schritt_at = ? WHERE id = ?",
-                [mb_substr($e->getMessage() . ($s['modus'] === 'server' ? '. Kein Umgehen des Schutzes – bitte den Browser-Import (Lesezeichen) verwenden.' : ''), 0, 1000), jetzt(), jetzt(), $id]);
+                [mb_substr($e->getMessage() . ($m->browser_start() || $m->hat_sammler() ? '. Gesperrt ist der Server von Riko, nicht dein Browser: weiter mit dem Lesezeichen.' : ''), 0, 1000), jetzt(), jetzt(), $id]);
             $log("{$m->code()} gesperrt: " . $e->getMessage());
             return ['seiten' => $n, 'status' => 'gesperrt', 'meldung' => $e->getMessage()];
         } catch (Throwable $e) {
@@ -448,7 +458,7 @@ function sync_browser_seite(ShopModul $m, string $url, array $links, int $anzahl
                 [$id, mb_substr($url, 0, 1000), $hash, 'liste', $m->sync_prioritaet($url), $status, $anzahl, $meldung, jetzt()]);
         }
         foreach (array_slice($links, 0, 2000) as $l) {
-            if (is_string($l) && $m->ist_liste($l) && $m->sync_url_erlaubt($l)) { sync_url_merken($id, $l, 'liste', $m->sync_prioritaet($l)); }
+            if (is_string($l) && $m->browser_url_erlaubt($l)) { sync_url_merken($id, $l, 'liste', $m->sync_prioritaet($l)); }
         }
         db_exec('UPDATE shop_syncs SET seiten_fertig = seiten_fertig + ?, seiten_fehler = seiten_fehler + ?, produkte_neu = produkte_neu + ?, produkte_preis = produkte_preis + ?, schritt_at = ? WHERE id = ?',
             [$fehler === null ? 1 : 0, $fehler === null ? 0 : 1, $neu, $mitPreis, jetzt(), $id]);

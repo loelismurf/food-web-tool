@@ -29,7 +29,8 @@
  * Kategorieseite 1 Suche + 2 Kartenabrufe. Die Kosten nehmen den Preis der Region des Plans.
  * robots.txt sperrt diese Pfade nicht und hat keinen Crawl-delay. Riko haelt trotzdem 1 s zwischen zwei Abrufen
  * ein (plus die Pause des Syncs zwischen den Seiten). Bei 403/429 oder Bot-Schutz: «gesperrt», kein Umgehen;
- * dann bleibt das Lesezeichen (Browser-Import).
+ * dann bleibt der Browser-Sync mit dem Lesezeichen (browser_start): Die Person liest die Hauptkategorien im eigenen
+ * Browser, 100 Produkte pro Seite, Folgeseiten ueber die Links «?page=N».
  *
  * Full Sync «server»: Sitemap -> nur Hauptkategorien (Lebensmittel und Haushalt), pro Kategorie 1000 Produkte
  * pro Seite (Folgeseite «?from=1000»). Eine Seite = 1 Suche + 2 Kartenabrufe. Die Seiten kommen danach als
@@ -58,6 +59,10 @@ final class ShopMigros extends ShopModul
         'gmbs' => 'Basel', 'gmge' => 'Genf', 'gmnf' => 'Neuenburg-Freiburg', 'gmvd' => 'Waadt', 'gmvs' => 'Wallis', 'gmti' => 'Tessin',
     ];
     private const STANDARD_REGION = 'gmaa';
+    /** Hauptkategorien: Lebensmittel (Prio 0) und Haushalt (Prio 3) */
+    private const LEBENSMITTEL = ['fruchte-gemuse', 'brot-backwaren-fruhstuck', 'milchprodukte-eier-frische-ferti', 'fleisch-fisch', 'pasta-wurzmittel-konserven',
+        'tiefkuhlprodukte', 'getranke-kaffee-tee', 'snacks-sussigkeiten'];
+    private const HAUSHALT = ['reinigung-waschepflege-haushalt', 'kuche-wohnbereich', 'papeterie-buro-elektronikzubehor', 'spiele-hobbys-partybedarf'];
 
     private ?string $token = null;
     private float $letzterAbruf = 0.0;
@@ -324,25 +329,48 @@ final class ShopMigros extends ShopModul
     public function sync_prioritaet(string $url): int
     {
         $haupt = explode('/', (string) parse_url($url, PHP_URL_PATH))[3] ?? '';
-        if (in_array($haupt, ['fruchte-gemuse', 'brot-backwaren-fruhstuck', 'milchprodukte-eier-frische-ferti', 'fleisch-fisch', 'pasta-wurzmittel-konserven',
-            'tiefkuhlprodukte', 'getranke-kaffee-tee', 'snacks-sussigkeiten'], true)) { return 0; }
-        if (in_array($haupt, ['reinigung-waschepflege-haushalt', 'kuche-wohnbereich', 'papeterie-buro-elektronikzubehor', 'spiele-hobbys-partybedarf'], true)) { return 3; }
+        if (in_array($haupt, self::LEBENSMITTEL, true)) { return 0; }
+        if (in_array($haupt, self::HAUSHALT, true)) { return 3; }
         return 8;
+    }
+
+    /** Browser-Sync: feste Hauptkategorien, denn bei einer Sperre bekommt der Server auch die Sitemap nicht */
+    public function browser_start(): array
+    {
+        return array_map(static fn ($k) => 'https://www.migros.ch/de/category/' . $k, array_merge(self::LEBENSMITTEL, self::HAUSHALT));
+    }
+
+    /** Nur Hauptkategorien und ihre Folgeseiten: Sie enthalten alle Produkte der Unterkategorien. «?page=1» = Einstiegsseite. */
+    public function browser_url_erlaubt(string $url): bool
+    {
+        $pfad = $this->kategorie_pfad($url);
+        if ($pfad === null || str_contains($pfad, '/') || $this->sync_prioritaet($url) > self::MAX_PRIO_SYNC) { return false; }
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+        return ($q['page'] ?? '') !== '1';
+    }
+
+    public function browser_hinweis(): string
+    {
+        return 'Wichtig: Auf migros.ch zuerst oben «Region wählen» und «' . self::GENOSSENSCHAFTEN[$this->standard_region()]
+            . '» einstellen. Ohne Region fehlen regionale Preise (vor allem Früchte und Gemüse), und Riko speichert alles als Preise dieser Standard-Region.'
+            . ' Andere Regionen und die tägliche Aktualisierung gehen nur über den Server.';
     }
 
     public function sync_hinweis(): string
     {
         $namen = array_map(fn ($r) => self::GENOSSENSCHAFTEN[$r] . ($r === $this->standard_region() ? ' (Standard)' : ''), $this->regionen_aktiv());
-        return 'Der Server liest Lebensmittel und Haushalt über die Schnittstelle der Migros-Webseite (anonymer Gast-Zugang, rund 15\'000 Produkte, 1000 pro Seite, 1 s zwischen den Abrufen, also etwa 2 Minuten, jede weitere Region gleich viel dazu). Regionen: ' . implode(', ', $namen) . '. Weitere Regionen kommen dazu, sobald ein Verein oder Plan sie wählt; ihre Preise kommen mit dem nächsten täglichen Lauf. Genommen wird der reguläre Preis, nicht der Aktionspreis. Sperrt Migros die Schnittstelle, bleibt das Lesezeichen.';
+        return 'Der Server liest Lebensmittel und Haushalt über die Schnittstelle der Migros-Webseite (anonymer Gast-Zugang, rund 15\'000 Produkte, 1000 pro Seite, 1 s zwischen den Abrufen, also etwa 2 Minuten, jede weitere Region gleich viel dazu). Regionen: ' . implode(', ', $namen) . '. Weitere Regionen kommen dazu, sobald ein Verein oder Plan sie wählt; ihre Preise kommen mit dem nächsten täglichen Lauf. Genommen wird der reguläre Preis, nicht der Aktionspreis. Sperrt Migros den Server, geht es mit «Im Browser lesen» und dem Lesezeichen weiter.';
     }
 
     /** Migros-Kacheln (Lesezeichen): «4 Franken 95, | M-Classic | Schweizer Rapsöl | 1 l | 4.95» – Marke separat */
     protected function produkt_aus_kachel(string $href, string $text, string $label = ''): ?array
     {
-        $p = parent::produkt_aus_kachel($href, preg_replace(['/(\d+|ein)\s*Franken\s*\d*,?/iu', '/\d+\s*Rappen\s*pro\s*[^|]*/u'], ' ', $text), $label);
+        $p = parent::produkt_aus_kachel($href, preg_replace(['/(\d+|ein)\s*Franken\s*\d*,?/iu', '/\d+\s*Rappen\s*pro\s*[^|]*/u', '/\bab\s*\d+\s*(Stück|Stk)\b\.?/iu'], ' ', $text), $label);
         if ($p && $p['marke'] === null && preg_match('/^(M-Classic|M-Budget|Migros Bio|Bio|Anna\'s Best|Léger|Sélection|Migros Daily|V-Love|Alnatura|Aproz|Frey|Farmer|Délifit)\s+(.+)$/u', $p['name'], $m)) {
             $p['marke'] = $m[1];
         }
+        // Aktion: wie der Server den regulaeren Preis nehmen («2.65 | statt | 3.95», auch «Ab 2 Stück»)
+        if ($p && preg_match('/\bstatt\b[\s|]*(\d{1,4})[.,](\d{2})(?!\d)/iu', $text, $m)) { $p['preis'] = round((float) ($m[1] . '.' . $m[2]), 2); }
         return $p;
     }
 }
