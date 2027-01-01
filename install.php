@@ -39,6 +39,16 @@ if (!$cli) {
     }
 }
 
+// ------------------------------------------------------------------ PHP-Version und Erweiterungen
+$fehlend = array_values(array_filter(['pdo_mysql', 'mbstring', 'openssl', 'curl', 'dom'], static fn ($x) => !extension_loaded($x)));
+if (PHP_VERSION_ID < 80100 || $fehlend) {
+    $ok = false;
+    $meldungen[] = ['fehler', 'PHP ' . PHP_VERSION . (PHP_VERSION_ID < 80100 ? ' ist zu alt (mindestens 8.1)' : '')
+        . ($fehlend ? ': Es fehlen die Erweiterungen ' . implode(', ', $fehlend) . '. Bitte beim Hoster einschalten.' : '')];
+} else {
+    $meldungen[] = ['ok', 'PHP ' . PHP_VERSION . ' mit allen nötigen Erweiterungen'];
+}
+
 // ------------------------------------------------------------------ APP_KEY
 if (env('APP_KEY') === null) {
     $pfad = APP_ROOT . '/.env';
