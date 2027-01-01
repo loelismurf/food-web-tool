@@ -465,7 +465,6 @@ function shop_http_einzeln(string $url, array $header, ?string $post): array
     $body = curl_exec($ch);
     $err = curl_error($ch);
     $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
     if ($body === false) { throw new RuntimeException('Verbindung fehlgeschlagen: ' . $err); }
     return ['status' => $status, 'body' => (string) $body, 'header' => $antwortHeader];
 }

@@ -446,7 +446,6 @@ function http_anfrage(string $methode, string $url, array $optionen = []): array
     $body = curl_exec($ch);
     $err = curl_error($ch);
     $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
     if ($body === false) {
         throw new RuntimeException('Verbindung fehlgeschlagen: ' . $err);
     }

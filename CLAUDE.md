@@ -79,7 +79,7 @@ eCamp: Camp → Period (start/end) → Day (dayOffset) · Activity + ScheduleEnt
 - **Abrufe bei Läden**: `erkennt()` verlangt https, Standardport und die Domain des Ladens (`shop_url_sicher()`); `seite_holen()` prüft das vor jedem Abruf, `shop_http_anfrage()` folgt Weiterleitungen nur innerhalb der Domain. Produktadressen gehen nur als https ins Frontend (`produkt_zeile`).
 - **CSV**: immer `csv_zeile()` statt `fputcsv` (entschärft Formeln).
 - **Content-Security-Policy**: in `.htaccess` **und** als `<meta>` in `index.html`, immer beide anpassen. Keine Inline-Scripts und keine `on…`-Attribute; Inline-Styles sind erlaubt.
-- Getestet (29.12.2026, Wegwerf-Container, PHP 8.2): 33 Funktions- und 39 API-Prüfungen, Migration alter Konten und frische Installation, MiData-Login gegen einen Fake, Abrufe bei Aldi, Coop und Migros, 15 Ansichten in Chrome ohne CSP-Meldung. PHP 8.4 ist nicht getestet.
+- Getestet (29.12.2026, Wegwerf-Container, PHP 8.2): 33 Funktions- und 39 API-Prüfungen, Migration alter Konten und frische Installation, MiData-Login gegen einen Fake, Abrufe bei Aldi, Coop und Migros, 15 Ansichten in Chrome ohne CSP-Meldung. Auf dem Server läuft PHP 8.6 (Angabe des Users, 1.1.2027); dafür ist der Code nur auf veraltete Funktionen durchgesehen (`curl_close` entfernt), nicht unter 8.6 getestet.
 
 ## Regeln
 - Optimistic Locking: `rezepte.version`, `mahlzeiten.version`. Ein Konflikt gibt 409 `{konflikt:true}` zurück.

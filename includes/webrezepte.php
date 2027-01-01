@@ -112,7 +112,6 @@ function web_laden(string $url, int $maxBytes = 5_000_000, int $timeout = 20): s
         $ok = curl_exec($ch);
         $err = curl_error($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
         if ($zuGross) { throw new AppFehler('Die Seite ist zu gross', 502); }
         if ($ok === false) { throw new AppFehler('Seite nicht erreichbar: ' . $err, 502); }
         if ($status >= 300 && $status < 400 && !empty($headers['location'])) {

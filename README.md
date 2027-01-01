@@ -3,7 +3,7 @@
 Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten-Zeilen (inkl. «Diverses» für Verbrauchsmaterial), Rezeptsammlung mit automatischer Mengenumrechnung, Rollen pro Plan, Export als CSV/JSON und optional nach Nextcloud.
 
 ## Voraussetzungen
-- PHP 8.1+ (empfohlen 8.4: 8.1 bekommt keine Sicherheitsupdates mehr, 8.2 nur bis Ende 2026) mit `pdo_mysql`, `openssl`, `curl` und `dom` (für Nextcloud, Rezept-Import und Preisabfrage)
+- PHP 8.1+ (8.1 und 8.2 bekommen keine Sicherheitsupdates mehr) mit `pdo_mysql`, `openssl`, `curl` und `dom` (für Nextcloud, Rezept-Import und Preisabfrage)
 - MySQL 5.7+ / MariaDB 10.4+
 - Apache mit `.htaccess` (mod_rewrite empfohlen)
 
