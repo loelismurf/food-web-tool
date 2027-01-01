@@ -31,6 +31,15 @@ function export_daten(int $planId, array $user): array
     return ['format' => 'riko-menu-plan', 'version' => EXPORT_FORMAT_VERSION, 'exportiert_at' => gmdate('c')] + $d + ['rezepte' => $rezepte];
 }
 
+/**
+ * CSV-Zeile schreiben (Semikolon). Texte, die Excel oder LibreOffice als Formel ausfuehren wuerden (= + - @ am
+ * Anfang), bekommen ein Hochkomma davor. Zahlen bleiben unveraendert.
+ */
+function csv_zeile($f, array $felder): void
+{
+    fputcsv($f, array_map(static fn ($x) => is_string($x) && !is_numeric($x) && preg_match('/^[\s\x00]*[=+\-@＝＋－＠]/u', $x) ? "'" . $x : $x, $felder), ';', '"', '');
+}
+
 function export_json(array $daten): string
 {
     return json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
@@ -53,7 +62,7 @@ function export_csv(array $daten): string
     $kopf = ['Datum', 'Wochentag', 'Tag', 'Zeile', 'Zeit', 'Titel', 'Kategorie', 'Personen', 'Portionen', 'Rezepte', 'Artikel', 'Notiz', 'Küche (Tag)'];
     $gruppen = $daten['gruppen'];
     $arr = static fn ($x) => $x === null ? null : (array) $x;
-    fputcsv($f, $kopf, ';', '"', '');
+    csv_zeile($f, $kopf);
     foreach ($mahlzeiten as $m) {
         $tag = $tage[$m['tag']] ?? null;
         $datum = datum_plus($plan['start_datum'], $m['tag']);
@@ -69,7 +78,7 @@ function export_csv(array $daten): string
             $mt = menge_text($menge, $a['einheit']);
             return trim(($mt !== '' ? $mt . ' ' : '') . $a['name'] . ($a['notiz'] ? ' (' . $a['notiz'] . ')' : ''));
         }, $m['artikel']);
-        fputcsv($f, [
+        csv_zeile($f, [
             date('d.m.Y', strtotime($datum)),
             WOCHENTAGE[(int) date('w', strtotime($datum))],
             $m['tag'] + 1,
@@ -83,7 +92,7 @@ function export_csv(array $daten): string
             implode(', ', $art),
             $m['notiz'] ?? '',
             $tag['verantwortlich'] ?? '',
-        ], ';', '"', '');
+        ]);
     }
     rewind($f);
     $csv = stream_get_contents($f);

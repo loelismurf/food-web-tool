@@ -3,7 +3,7 @@
 Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten-Zeilen (inkl. «Diverses» für Verbrauchsmaterial), Rezeptsammlung mit automatischer Mengenumrechnung, Rollen pro Plan, Export als CSV/JSON und optional nach Nextcloud.
 
 ## Voraussetzungen
-- PHP 8.1+ mit `pdo_mysql`, `openssl`, `curl` und `dom` (für Nextcloud, Rezept-Import und Preisabfrage)
+- PHP 8.1+ (8.1 und 8.2 bekommen keine Sicherheitsupdates mehr) mit `pdo_mysql`, `openssl`, `curl` und `dom` (für Nextcloud, Rezept-Import und Preisabfrage)
 - MySQL 5.7+ / MariaDB 10.4+
 - Apache mit `.htaccess` (mod_rewrite empfohlen)
 
@@ -16,7 +16,7 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 
 ## Organisationen und Rollen
 - **Systemadmin** (`users.role = admin`): sieht alles, verwaltet unter **Admin** die Crawler, alle Organisationen und alle Konten.
-- **Organisation**: hat eigene Mitglieder und Pläne. Ihre **Admins** nehmen Mitglieder auf, legen Konten an, setzen Passwörter (nur für Konten, die allein zu ihren Organisationen gehören) und wählen den Standardladen. In allen Plänen der Organisation sind sie «Verantwortlich».
+- **Organisation**: hat eigene Mitglieder und Pläne. Ihre **Admins** nehmen Mitglieder auf, legen Konten an, setzen Passwörter (nur für Konten, die in ihrer Organisation angelegt wurden und allein zu ihren Organisationen gehören; selbst registrierte und MiData-Konten verwaltet die Person selbst oder ein Systemadmin) und wählen den Standardladen. In allen Plänen der Organisation sind sie «Verantwortlich».
 - **Plan**: Verantwortlich, Mitglied oder Gast wie bisher. Ins Plan-Team kommen nur Mitglieder der Organisation.
 - Rezepte, Artikel und Preise teilen sich alle Organisationen.
 
@@ -32,7 +32,7 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 3. Liegt die in MiData eingetragene Redirect-URI auf einer anderen Adresse: `extras/midata-weiterleitung.php` dort ablegen und `MIDATA_REDIRECT_URI` setzen (Anleitung in der Datei).
 
 ## Updates
-Neue Dateien hochladen, `install.php` kurz wieder hochladen und aufrufen (spielt Schemaänderungen ein), danach wieder löschen.
+Neue Dateien hochladen, `install.php` kurz wieder hochladen und aufrufen (spielt Schemaänderungen ein), danach wieder löschen. Bis dahin meldet das Tool, dass die Datenbank nicht aktuell ist.
 
 ## Nextcloud (optional)
 Mit `NC_URL=https://cloud.example.ch` erscheint oben ein Nextcloud-Knopf. Jede Person verbindet ihr eigenes Konto (Login Flow v2, App-Passwort verschlüsselt gespeichert). Pro Plan wählt eine verantwortliche Person einen Ordner, und **Export → Nach Nextcloud** schreibt dort Menüplan-CSV und JSON hinein.

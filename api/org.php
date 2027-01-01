@@ -5,10 +5,10 @@
  * GET  ?aktion=liste                       -> eigene Organisationen (Systemadmins: alle, mit Zahlen)
  * GET  ?aktion=laden&id=                   -> Organisation, Mitglieder, Plaene              (Mitglied)
  * POST ?aktion=speichern&id=     {name, laden}                                               (Org-Admin)
- * POST ?aktion=mitglied&id=      {username | user_id, rolle: admin|mitglied}                 (Org-Admin)
+ * POST ?aktion=mitglied&id=      {username, rolle: admin|mitglied} aufnehmen; {user_id, rolle} Rolle eines Mitglieds (Org-Admin)
  * POST ?aktion=mitglied_entfernen&id= {user_id}                                              (Org-Admin)
  * POST ?aktion=konto_neu&id=     {username, name, email, passwort, rolle}                    (Org-Admin)
- * POST ?aktion=konto&id=         {user_id, passwort?, aktiv?, name?}                         (Org-Admin, nur eigene Konten)
+ * POST ?aktion=konto&id=         {user_id, passwort?, aktiv?, name?}                         (Org-Admin, nur in der Organisation angelegte Konten)
  * POST ?aktion=erstellen         {name, admin_user_id?}                                      (Systemadmin)
  * POST ?aktion=loeschen&id=                                                                  (Systemadmin, nur ohne Plaene)
  */

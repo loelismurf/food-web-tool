@@ -382,18 +382,18 @@ function bestellliste_csv(array $b): string
 {
     $f = fopen('php://temp', 'w+');
     fwrite($f, "\xEF\xBB\xBF");
-    fputcsv($f, ['Abteilung', 'Artikel', 'Bedarf', 'Produkt', 'Marke', 'Artikelnummer', 'Packung', 'Anzahl', 'Preis/Packung', 'Total CHF', 'Link'], ';', '"', '');
+    csv_zeile($f, ['Abteilung', 'Artikel', 'Bedarf', 'Produkt', 'Marke', 'Artikelnummer', 'Packung', 'Anzahl', 'Preis/Packung', 'Total CHF', 'Link']);
     foreach ($b['positionen'] as $p) {
         $pr = $p['produkt'];
-        fputcsv($f, [$p['abteilung'], $p['name'], ($p['ungefaehr'] ? 'ca. ' : '') . $p['bedarf_text'] . ($p['zusaetzlich'] ? ' + ' . implode(' + ', $p['zusaetzlich']) : ''),
+        csv_zeile($f, [$p['abteilung'], $p['name'], ($p['ungefaehr'] ? 'ca. ' : '') . $p['bedarf_text'] . ($p['zusaetzlich'] ? ' + ' . implode(' + ', $p['zusaetzlich']) : ''),
             $pr['name'], $pr['marke'] ?? '', $pr['nummer'], $pr['packung_menge'] !== null ? menge_text($pr['packung_menge'], $pr['packung_einheit']) : '',
-            $p['packungen'], number_format((float) $pr['preis'], 2, '.', ''), number_format($p['kosten'], 2, '.', ''), $pr['url'] ?? ''], ';', '"', '');
+            $p['packungen'], number_format((float) $pr['preis'], 2, '.', ''), number_format($p['kosten'], 2, '.', ''), $pr['url'] ?? '']);
     }
-    fputcsv($f, ['', 'Total', '', '', '', '', '', '', '', number_format($b['summe'], 2, '.', ''), ''], ';', '"', '');
+    csv_zeile($f, ['', 'Total', '', '', '', '', '', '', '', number_format($b['summe'], 2, '.', ''), '']);
     if ($b['ohne_produkt']) {
-        fputcsv($f, [], ';', '"', '');
-        fputcsv($f, ['Ohne Produkt bei ' . $b['laden']['name']], ';', '"', '');
-        foreach ($b['ohne_produkt'] as $o) { fputcsv($f, [$o['abteilung'], $o['name'], $o['menge_text'], $o['grund']], ';', '"', ''); }
+        csv_zeile($f, []);
+        csv_zeile($f, ['Ohne Produkt bei ' . $b['laden']['name']]);
+        foreach ($b['ohne_produkt'] as $o) { csv_zeile($f, [$o['abteilung'], $o['name'], $o['menge_text'], $o['grund']]); }
     }
     rewind($f);
     $csv = stream_get_contents($f);
