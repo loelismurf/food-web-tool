@@ -23,11 +23,20 @@ Menüplanung für Lager und Anlässe: Wochenplan mit konfigurierbaren Mahlzeiten
 ## Konten, Registrierung und MiData
 - **Konto erstellen** (Login-Seite): Jede Person kann sich selbst ein Konto anlegen (`REGISTRIERUNG=1`, Standard). Ausschalten mit `REGISTRIERUNG=0`, dann legen nur Admins Konten an.
 - **Mit MiData anmelden** (optional): erscheint, sobald `MIDATA_CLIENT_ID` und `MIDATA_CLIENT_SECRET` in der `.env` stehen. Beim ersten Login entsteht ein Konto ohne Passwort (`MIDATA_REGISTRIERUNG=0` = nur bereits verbundene Konten). Bestehende Konten verbinden MiData im Benutzermenü (oben rechts) und können sich danach auf beide Arten anmelden.
-- Selbst erstellte Konten (Formular oder MiData) sehen erst etwas, wenn ein Admin sie in eine Organisation aufnimmt (**Organisation → Mitglied hinzufügen**, mit dem Benutzernamen, den die Person auf ihrer Warteseite sieht). Unter **Admin → Benutzer** stehen sie als «wartet auf Aufnahme».
+- Selbst erstellte Konten (Formular oder MiData) brauchen eine Organisation, bevor sie etwas sehen. Dafür gibt es vier Wege:
+  - **Organisations-ID** (z.B. `ABCD-2345`, steht auf der Seite der Organisation): bei der Registrierung oder danach eingeben. Die Admins der Organisation nehmen die Anfrage unter **Organisation** an oder lehnen sie ab. Sie bekommen dazu eine E-Mail, wenn im Profil eine Adresse steht.
+  - **Einladung**: Ein Org-Admin lädt den Benutzernamen ein (**Organisation → Mitglied hinzufügen**), die Person nimmt an. Systemadmins nehmen direkt auf.
+  - **MiData**: Wer in einer verknüpften MiData-Gruppe ist, kommt beim Anmelden über MiData automatisch dazu (siehe unten).
+  - **Selbst gründen**: Jede Person kann ohne Freischaltung eine Organisation gründen und ist dort Admin. Rezepte, Artikel und Preise teilen sich alle Organisationen, gründen heisst also auch: dort mitarbeiten können.
 - Bei jeder neuen Registrierung (Formular oder MiData) geht eine **E-Mail an den Admin**: an `ADMIN_EMAIL` aus der `.env` (mehrere mit Komma), sonst an alle Systemadmins mit E-Mail im Profil. Absender ist `MAIL_FROM`, sonst `noreply@<Domain aus APP_URL>`. `install.php` zeigt die Empfänger an. Schlägt der Versand fehl, klappt die Registrierung trotzdem (Grund im Error-Log).
 
+### Organisationen aus MiData zuordnen
+1. `MIDATA_SCOPE=with_roles` in der `.env` setzen. Der Scope muss für die OAuth-Applikation freigegeben sein, sonst klappt die Anmeldung nicht. Mit `name` liefert MiData keine Gruppen.
+2. Unter **Organisation → MiData-Gruppen** die Gruppen verknüpfen: Abteilung und jede Stufe einzeln (MiData nennt bei einer Rolle nur die Gruppe selbst, nicht die Abteilung darüber). Systemadmins geben die Gruppen-ID ein (Zahl aus der Adresse, `db.scout.ch/groups/123`), Org-Admins sehen Vorschläge aus ihren eigenen Leitungsgruppen und denen von Mitgliedern, die selbst beigetreten sind.
+3. Wer sich über MiData anmeldet, wird Mitglied (nie Admin). Passive, Ehemalige und Selbstregistrierte zählen nicht. Wer entfernt wurde, kommt nicht automatisch zurück. Wer in MiData austritt, bleibt Mitglied, bis ihn ein Admin entfernt.
+
 ### MiData einrichten
-1. Beim Verband (PBS) eine OAuth-Applikation für db.scout.ch beantragen. Angaben: Redirect-URI `https://<domain>/oauth/midata.php` (genau so, `APP_URL` in der `.env` muss dazu passen) und Scope `name`.
+1. Beim Verband (PBS) eine OAuth-Applikation für db.scout.ch beantragen. Angaben: Redirect-URI `https://<domain>/oauth/midata.php` (genau so, `APP_URL` in der `.env` muss dazu passen) und Scope `with_roles` (oder `name`, dann ohne automatische Zuordnung).
 2. Die erhaltene Client-ID und das Secret als `MIDATA_CLIENT_ID` und `MIDATA_CLIENT_SECRET` in die `.env` eintragen. `install.php` zeigt die Redirect-URI zur Kontrolle an.
 3. Liegt die in MiData eingetragene Redirect-URI auf einer anderen Adresse: `extras/midata-weiterleitung.php` dort ablegen und `MIDATA_REDIRECT_URI` setzen (Anleitung in der Datei).
 

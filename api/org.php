@@ -5,12 +5,20 @@
  * GET  ?aktion=liste                       -> eigene Organisationen (Systemadmins: alle, mit Zahlen)
  * GET  ?aktion=laden&id=                   -> Organisation, Mitglieder, Plaene              (Mitglied)
  * POST ?aktion=speichern&id=     {name, laden}                                               (Org-Admin)
- * POST ?aktion=mitglied&id=      {username, rolle: admin|mitglied} aufnehmen; {user_id, rolle} Rolle eines Mitglieds (Org-Admin)
+ * POST ?aktion=mitglied&id=      {username, rolle: admin|mitglied} einladen (Systemadmins nehmen direkt auf); {user_id, rolle} Rolle eines Mitglieds (Org-Admin)
  * POST ?aktion=mitglied_entfernen&id= {user_id}                                              (Org-Admin)
  * POST ?aktion=konto_neu&id=     {username, name, email, passwort, rolle}                    (Org-Admin)
  * POST ?aktion=konto&id=         {user_id, passwort?, aktiv?, name?}                         (Org-Admin, nur in der Organisation angelegte Konten)
- * POST ?aktion=erstellen         {name, admin_user_id?}                                      (Systemadmin)
+ * POST ?aktion=entscheiden&id=   {user_id, annehmen}  Anfrage annehmen/ablehnen, Einladung zurueckziehen (Org-Admin)
+ * POST ?aktion=midata_gruppe&id= {gruppe_id, loesen?}  MiData-Gruppe verknuepfen oder loesen   (Org-Admin)
  * POST ?aktion=loeschen&id=                                                                  (Systemadmin, nur ohne Plaene)
+ *
+ * Fuer jedes Konto, auch ohne Organisation:
+ * GET  ?aktion=beitritt                    -> {anfragen, einladungen, midata_gruppen}
+ * POST ?aktion=erstellen         {name, midata?: [gruppe_id]}  gruenden (Systemadmins auch {admin_user_id})
+ * POST ?aktion=anfragen          {kennung}    Organisations-ID
+ * POST ?aktion=anfrage_zurueck   {org_id}
+ * POST ?aktion=einladung         {org_id, annehmen}
  */
 
 declare(strict_types=1);
@@ -18,7 +26,7 @@ declare(strict_types=1);
 require __DIR__ . '/../includes/app.php';
 
 $aktion = $_GET['aktion'] ?? '';
-$u = api_user();
+$u = api_user(false, !in_array($aktion, ['beitritt', 'erstellen', 'anfragen', 'anfrage_zurueck', 'einladung'], true));
 $id = (int) ($_GET['id'] ?? 0);
 $e = eingabe();
 
@@ -44,7 +52,7 @@ switch ($aktion) {
 
     case 'mitglied':
         nur_post();
-        json_antwort(['mitglieder' => org_mitglied_speichern(org_pruefen($id, $u, 'admin'), $u, $e)]);
+        json_antwort(org_mitglied_speichern(org_pruefen($id, $u, 'admin'), $u, $e));
 
     case 'mitglied_entfernen':
         nur_post();
@@ -58,9 +66,36 @@ switch ($aktion) {
         nur_post();
         json_antwort(['mitglieder' => org_konto_bearbeiten(org_pruefen($id, $u, 'admin'), $u, (int) ($e['user_id'] ?? 0), $e)]);
 
+    case 'entscheiden':
+        nur_post();
+        org_anfrage_entscheiden(org_pruefen($id, $u, 'admin'), $u, (int) ($e['user_id'] ?? 0), !empty($e['annehmen']));
+        json_antwort(['ok' => true]);
+
+    case 'midata_gruppe':
+        nur_post();
+        $org = org_pruefen($id, $u, 'admin');
+        if (!empty($e['loesen'])) { org_midata_loesen($org, $u, (int) ($e['gruppe_id'] ?? 0)); json_antwort(['ok' => true]); }
+        json_antwort(['aufgenommen' => org_midata_verknuepfen($org, $u, $e['gruppe_id'] ?? null)]);
+
+    case 'beitritt':
+        json_antwort(beitritt_laden($u));
+
+    case 'anfragen':
+        nur_post();
+        json_antwort(org_anfragen($u, $e['kennung'] ?? ''));
+
+    case 'anfrage_zurueck':
+        nur_post();
+        org_anfrage_zurueckziehen($u, (int) ($e['org_id'] ?? 0));
+        json_antwort(['ok' => true]);
+
+    case 'einladung':
+        nur_post();
+        einladung_beantworten($u, (int) ($e['org_id'] ?? 0), !empty($e['annehmen']));
+        json_antwort(['ok' => true]);
+
     case 'erstellen':
         nur_post();
-        if (!ist_admin($u)) { fehler('Nur für Systemadmins', 403); }
         json_antwort(['id' => org_erstellen($u, $e)]);
 
     case 'loeschen':

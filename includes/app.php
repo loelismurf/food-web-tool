@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/nextcloud.php';
 require_once __DIR__ . '/konto_service.php';
+require_once __DIR__ . '/beitritt_service.php';
 require_once __DIR__ . '/org_service.php';
 require_once __DIR__ . '/plan_service.php';
 require_once __DIR__ . '/rezept_service.php';

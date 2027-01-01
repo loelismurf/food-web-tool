@@ -2,18 +2,30 @@
 import { S, app, $, $$, esc, api, modal, toast, bestaetigen, istAdmin, zeit, zeitraum } from './core.js';
 import { shopsLaden } from './preise.js';
 import { passwortErzeugen } from './admin.js';
+import { beitrittZeichnen } from './beitritt.js';
 
 const ROLLE_TEXT = { admin: 'Admin', mitglied: 'Mitglied' };
+
+/** #/org/neu: weitere Organisation beitreten oder gruenden */
+export async function zeigeOrgNeu(neuLaden) {
+  app.className = '';
+  app.innerHTML = '<div class="beitritt"><div class="b-kopf"><div><h1>Organisation beitreten oder gründen</h1></div></div><div id="o-beitritt"><div class="lade"><span class="spinner"></span></div></div></div>';
+  await beitrittZeichnen($('#o-beitritt'), async (orgId) => {
+    await neuLaden?.();
+    if (orgId) location.hash = '#/org/' + orgId; else zeigeOrgNeu(neuLaden);
+  });
+}
 
 /** #/org (Liste oder direkt die einzige) und #/org/<id> */
 export async function zeigeOrg(id, neuLaden) {
   app.className = '';
   if (!id) {
     const orgs = S.me.orgs || [];
-    if (orgs.length === 1) { location.replace('#/org/' + orgs[0].id); return; }
-    app.innerHTML = `<div class="b-kopf"><div><h1>Organisationen</h1><div class="unter">Organisationen, zu denen du gehörst</div></div></div>
-      ${orgs.length ? `<div class="liste">${orgs.map((o) => `<a class="karte plan-karte" href="#/org/${o.id}"><div class="zeile-flex"><span class="pill rolle-${o.rolle === 'admin' ? 'manager' : 'mitglied'}">${esc(ROLLE_TEXT[o.rolle] || 'Systemadmin')}</span></div><div class="titel">${esc(o.name)}</div></a>`).join('')}</div>`
-        : '<div class="karte leer"><p>Du gehörst noch zu keiner Organisation. Ein Admin kann dich aufnehmen.</p></div>'}`;
+    if (orgs.length === 1 && !S.me.einladungen) { location.replace('#/org/' + orgs[0].id); return; }
+    app.innerHTML = `<div class="b-kopf"><div><h1>Organisationen</h1><div class="unter">Organisationen, zu denen du gehörst</div></div><div class="aktionen"><a class="btn" href="#/org/neu">Beitreten oder gründen</a></div></div>
+      ${S.me.einladungen ? `<div class="hinweis info beitritt-zeile"><div>Du hast ${S.me.einladungen === 1 ? 'eine Einladung' : S.me.einladungen + ' Einladungen'}.</div><div class="aktionen"><a class="btn klein" href="#/org/neu">Ansehen</a></div></div>` : ''}
+      ${orgs.length ? `<div class="liste">${orgs.map((o) => `<a class="karte plan-karte" href="#/org/${o.id}"><div class="zeile-flex"><span class="pill rolle-${o.rolle === 'admin' ? 'manager' : 'mitglied'}">${esc(ROLLE_TEXT[o.rolle] || 'Systemadmin')}</span></div><div class="titel">${esc(o.name)}</div>${o.anfragen ? `<div class="unter">${o.anfragen} offene Anfrage${o.anfragen === 1 ? '' : 'n'}</div>` : ''}</a>`).join('')}</div>`
+        : '<div class="karte leer"><p>Du gehörst noch zu keiner Organisation.</p></div>'}`;
     return;
   }
   app.innerHTML = '<div class="lade"><span class="spinner"></span></div>';
@@ -28,6 +40,18 @@ export async function zeigeOrg(id, neuLaden) {
         <div class="unter">${admin ? 'Du bist Admin: Mitglieder aufnehmen, Konten anlegen, Rollen und Einstellungen.' : 'Mitglieder und Pläne der Organisation.'}</div></div>
       <div class="aktionen">${admin ? '<button class="btn" id="o-konto">+ Neues Konto</button><button class="btn primaer" id="o-mitglied">+ Mitglied hinzufügen</button>' : ''}</div>
     </div>
+    <section class="karte pad org-id">
+      <div><div class="unter">Organisations-ID</div><code id="o-kennung">${esc(o.kennung || '–')}</code></div>
+      <button class="btn" id="o-kopieren">Kopieren</button>
+      <p class="unter">Gib sie neuen Leuten weiter. Sie geben sie beim Registrieren an, danach ${admin ? 'nimmst du sie hier auf' : 'nimmt ein Admin sie auf'}.</p>
+    </section>
+    ${admin && d.anfragen.length ? `<section class="karte tabelle-scroll" style="margin-bottom:16px">
+      <table class="admin-tabelle"><thead><tr><th>Anfragen und Einladungen</th><th>Benutzername</th><th>Seit</th><th></th></tr></thead>
+      <tbody>${d.anfragen.map((a) => `<tr>
+        <td>${a.status === 'offen' ? `<b>${esc(a.name)}</b>${a.email ? `<div class="unter">${esc(a.email)}</div>` : ''}${a.gruppen.length ? `<div class="unter">MiData: ${esc(a.gruppen.join(', '))}</div>` : ''}` : '<span class="pill">eingeladen</span>'}</td>
+        <td><code>${esc(a.username)}</code></td><td>${esc(zeit(a.created_at))}</td>
+        <td class="r nowrap">${a.status === 'offen' ? `<button class="btn klein primaer" data-ja="${a.user_id}">Aufnehmen</button> <button class="btn klein" data-nein="${a.user_id}">Ablehnen</button>` : `<button class="btn klein" data-nein="${a.user_id}">Zurückziehen</button>`}</td></tr>`).join('')}</tbody></table>
+    </section>` : ''}
     ${admin ? `<section class="karte pad" style="margin-bottom:16px">
       <h2>Einstellungen</h2>
       <div class="raster-2">
@@ -42,7 +66,14 @@ export async function zeigeOrg(id, neuLaden) {
       </div>
       <div class="zeile-flex"><button class="btn primaer" id="o-speichern">Speichern</button><span class="spacer"></span>
         ${istAdmin() ? '<button class="btn gefahr" id="o-loeschen">Organisation löschen</button>' : ''}</div>
-    </section>` : ''}
+    </section>
+    ${S.me.konfig.midata || d.midata.gruppen.length ? `<section class="karte pad" style="margin-bottom:16px">
+      <h2>MiData-Gruppen</h2>
+      <p class="unter">Wer in einer verknüpften Gruppe ist und sich über MiData anmeldet, gehört automatisch zu dieser Organisation (als Mitglied). Gruppen wie «Wölfe» oder «Pfadi» zählen einzeln, nicht über die Abteilung.</p>
+      ${d.midata.gruppen.map((g) => `<div class="zeile-flex org-wahl"><span style="flex:1">${esc(g.name || 'Gruppe')} <span class="unter">(${g.id})</span></span><button class="btn klein" data-md-weg="${g.id}">Lösen</button></div>`).join('') || '<p>Noch keine Gruppe verknüpft.</p>'}
+      ${d.midata.vorschlaege.length ? `<h3>Vorschläge</h3>${d.midata.vorschlaege.map((g) => `<div class="zeile-flex org-wahl"><span style="flex:1">${esc(g.name || 'Gruppe')} <span class="unter">(${g.id})</span></span><button class="btn klein" data-md-neu="${g.id}">Verknüpfen</button></div>`).join('')}` : '<p class="unter">Vorschläge erscheinen hier, sobald du oder ein Mitglied, das selbst beigetreten ist, sich über MiData anmeldet und dort eine Gruppe leitet.</p>'}
+      ${istAdmin() ? '<div class="feld" style="margin-top:12px"><label for="o-md-id">Gruppen-ID aus MiData (nur Systemadmins)</label><div class="zeile-flex"><input class="eingabe" id="o-md-id" inputmode="numeric" placeholder="Zahl aus der Adresse, z.B. db.scout.ch/groups/123" style="flex:1;min-width:140px"><button class="btn" id="o-md-btn">Verknüpfen</button></div></div>' : ''}
+    </section>` : ''}` : ''}
     <section class="karte tabelle-scroll" style="margin-bottom:16px">
       <table class="admin-tabelle"><thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th>${admin ? '<th>Pläne</th><th>Letzter Login</th><th></th>' : ''}</tr></thead>
       <tbody>${d.mitglieder.map((m) => `<tr class="${m.aktiv === false ? 'inaktiv' : ''}">
@@ -58,7 +89,22 @@ export async function zeigeOrg(id, neuLaden) {
     ${d.plaene.length ? `<div class="karte tabelle-scroll"><table class="admin-tabelle"><tbody>${d.plaene.map((p) => `<tr><td><a href="#/plan/${p.id}">${esc(p.name)}</a></td><td class="unter">${esc(zeitraum(p.start_datum, p.end_datum))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="unter">Noch keine Pläne.</p>'}`;
 
   const nachher = async () => { await neuLaden?.(); zeigeOrg(id, neuLaden); };
+  $('#o-kopieren').onclick = async () => {
+    try { await navigator.clipboard.writeText(o.kennung); toast('Organisations-ID kopiert', 'ok'); }
+    catch { getSelection().selectAllChildren($('#o-kennung')); toast('Bitte von Hand kopieren (Ctrl+C)'); }
+  };
   if (!admin) return;
+
+  const senden = async (aktion, body, text) => {
+    try { const r = await api(`api/org.php?aktion=${aktion}&id=${id}`, { body }); toast(text(r), 'ok'); } catch (e) { toast(e.message, 'fehler', 7000); }
+    nachher();
+  };
+  const verknuepfen = (gid) => senden('midata_gruppe', { gruppe_id: gid }, (r) => 'Gruppe verknüpft' + (r.aufgenommen ? `, ${r.aufgenommen} Person${r.aufgenommen === 1 ? '' : 'en'} aufgenommen` : ''));
+  $$('[data-ja]').forEach((b) => { b.onclick = () => senden('entscheiden', { user_id: Number(b.dataset.ja), annehmen: true }, () => 'Aufgenommen'); });
+  $$('[data-nein]').forEach((b) => { b.onclick = () => senden('entscheiden', { user_id: Number(b.dataset.nein), annehmen: false }, () => 'Erledigt'); });
+  $$('[data-md-neu]').forEach((b) => { b.onclick = () => verknuepfen(Number(b.dataset.mdNeu)); });
+  $$('[data-md-weg]').forEach((b) => { b.onclick = () => senden('midata_gruppe', { gruppe_id: Number(b.dataset.mdWeg), loesen: true }, () => 'Verknüpfung gelöst, die Mitglieder bleiben'); });
+  if ($('#o-md-btn')) $('#o-md-btn').onclick = () => verknuepfen($('#o-md-id').value.trim());
 
   $('#o-speichern').onclick = async () => {
     try { await api(`api/org.php?aktion=speichern&id=${id}`, { body: { name: $('#o-name').value, laden: $('#o-laden').value, migros_region: $('#o-region').value } }); toast('Gespeichert', 'ok'); nachher(); }
@@ -80,7 +126,7 @@ export async function zeigeOrg(id, neuLaden) {
   $$('[data-weg]').forEach((b) => {
     b.onclick = async () => {
       const m = d.mitglieder.find((x) => x.user_id === Number(b.dataset.weg));
-      if (!(await bestaetigen('Mitglied entfernen', `«${esc(m.name)}» aus der Organisation entfernen? Das Konto bleibt bestehen, ebenso Mitgliedschaften in einzelnen Plänen.`, 'Entfernen', 'gefahr'))) return;
+      if (!(await bestaetigen('Mitglied entfernen', `«${esc(m.name)}» aus der Organisation entfernen? Auch über MiData kommt die Person danach nicht mehr automatisch dazu. Das Konto bleibt bestehen, ebenso Mitgliedschaften in einzelnen Plänen.`, 'Entfernen', 'gefahr'))) return;
       try { await api(`api/org.php?aktion=mitglied_entfernen&id=${id}`, { body: { user_id: m.user_id } }); nachher(); }
       catch (e) { toast(e.message, 'fehler', 6000); }
     };
@@ -91,10 +137,10 @@ export async function zeigeOrg(id, neuLaden) {
       titel: 'Mitglied hinzufügen',
       inhalt: `<div class="feld"><label>Benutzername eines bestehenden Kontos</label><input class="eingabe" id="om-user" autocomplete="off" autofocus></div>
         <div class="feld"><label>Rolle</label><select class="eingabe" id="om-rolle"><option value="mitglied">Mitglied</option><option value="admin">Admin</option></select></div>
-        <p class="unter">Für neue Personen «Neues Konto» verwenden.</p>`,
+        <p class="unter">${istAdmin() ? 'Als Systemadmin nimmst du die Person direkt auf.' : 'Die Person bekommt eine Einladung und sieht sie, sobald sie sich anmeldet.'} Neue Leute registrieren sich am einfachsten selbst mit der Organisations-ID.</p>`,
       knoepfe: [{ text: 'Abbrechen', wert: null }, { text: 'Hinzufügen', klasse: 'primaer', aktion: async (el) => api(`api/org.php?aktion=mitglied&id=${id}`, { body: { username: $('#om-user', el).value, rolle: $('#om-rolle', el).value } }) }],
     }).versprechen;
-    if (r) { toast('Mitglied hinzugefügt', 'ok'); nachher(); }
+    if (r) { toast(r.eingeladen ? 'Eingeladen' : 'Mitglied hinzugefügt', 'ok'); nachher(); }
   };
   $('#o-konto').onclick = async () => {
     const m = modal({

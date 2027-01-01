@@ -1,9 +1,9 @@
 <?php
 /**
- * GET  ?aktion=me             -> {user|null, orgs, csrf, konfig, nextcloud, meldung}
+ * GET  ?aktion=me             -> {user|null, orgs, einladungen, csrf, konfig, nextcloud, meldung}
  *                                 meldung: {art: ok|fehler, text} aus dem MiData-Callback (einmalig)
  * POST ?aktion=login          {username, passwort}
- * POST ?aktion=registrieren   {username, name, email, passwort, website (Honigtopf, leer)}  -> angemeldet
+ * POST ?aktion=registrieren   {username, name, email, passwort, organisation? (Organisations-ID), website (Honigtopf, leer)}  -> angemeldet
  * POST ?aktion=logout
  * POST ?aktion=passwort       {alt, neu}   (alt entfällt, wenn das Konto noch kein Passwort hat); beendet alle anderen Sitzungen
  * POST ?aktion=profil         {name, email}
@@ -45,6 +45,7 @@ if ($aktion === 'me') {
     json_antwort([
         'user' => $u ? user_oeffentlich($u) : null,
         'orgs' => $u ? orgs_fuer_user($u) : [],
+        'einladungen' => $u ? (int) db_wert("SELECT COUNT(*) FROM org_anfragen WHERE user_id = ? AND status = 'eingeladen'", [$u['id']]) : 0,
         'csrf' => $csrf,
         'nextcloud' => $nc,
         'meldung' => $meldung,

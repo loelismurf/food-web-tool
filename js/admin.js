@@ -329,7 +329,7 @@ async function zeigeOrgs(ziel) {
 async function zeigeBenutzer(ziel) {
   const { users, alle_orgs: alleOrgs } = await api('api/admin.php?aktion=users');
   ziel.innerHTML = `
-    <div class="zeile-flex" style="margin-bottom:12px"><p class="unter" style="margin:0;flex:1">Alle Konten. Systemadmins verwalten das ganze Tool; Konten für eine Organisation legen auch deren Admins an. Selbst registrierte Konten ohne Organisation warten auf die Aufnahme.</p>
+    <div class="zeile-flex" style="margin-bottom:12px"><p class="unter" style="margin:0;flex:1">Alle Konten. Systemadmins verwalten das ganze Tool; Konten für eine Organisation legen auch deren Admins an. Selbst registrierte Konten treten einer Organisation bei oder gründen eine.</p>
       <button class="btn primaer" id="u-neu">+ Benutzer</button></div>
     <div class="karte tabelle-scroll"><table class="admin-tabelle">
       <thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th><th>Organisationen</th><th>Pläne</th><th>Letzter Login</th><th></th></tr></thead>
@@ -337,7 +337,7 @@ async function zeigeBenutzer(ziel) {
         <td>${esc(u.name)}${u.email ? `<div class="unter">${esc(u.email)}</div>` : ''}</td>
         <td><code>${esc(u.username)}</code>${u.midata ? ' <span class="pill">MiData</span>' : ''}${u.herkunft !== 'admin' ? `<div class="unter">${u.herkunft === 'midata' ? 'über MiData registriert' : 'selbst registriert'}</div>` : ''}</td>
         <td>${u.role === 'admin' ? '<span class="pill rolle-manager">Systemadmin</span>' : 'Benutzer'}${u.aktiv ? '' : ' <span class="pill warn">deaktiviert</span>'}</td>
-        <td>${u.orgs.map((o) => `${esc(o.name)}${o.rolle === 'admin' ? ' <span class="pill rolle-mitglied">Admin</span>' : ''}`).join('<br>') || (u.role === 'admin' ? '<span class="unter">–</span>' : '<span class="pill warn">wartet auf Aufnahme</span>')}</td>
+        <td>${u.orgs.map((o) => `${esc(o.name)}${o.rolle === 'admin' ? ' <span class="pill rolle-mitglied">Admin</span>' : ''}`).join('<br>') || (u.role === 'admin' ? '<span class="unter">–</span>' : '<span class="pill warn">ohne Organisation</span>')}</td>
         <td>${u.plaene}</td>
         <td>${u.last_login ? esc(zeit(u.last_login)) : '–'}</td>
         <td class="r"><button class="btn klein" data-u="${u.id}">Bearbeiten</button></td></tr>`).join('')}</tbody>

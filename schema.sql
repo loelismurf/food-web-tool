@@ -405,6 +405,44 @@ CREATE TABLE IF NOT EXISTS org_mitglieder (
     CONSTRAINT fk_om_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Beitritt zu Organisationen (Jan 2027). Spalten per Migration: organisationen.kennung (Organisations-ID
+-- zum Weitergeben), org_mitglieder.quelle (admin|gruendung|anfrage|einladung|midata: wie jemand dazukam).
+-- status: offen = Anfrage der Person, eingeladen = Einladung der Organisation (rolle gilt beim Annehmen),
+--         gesperrt = abgelehnt oder entfernt (keine neue Anfrage, keine automatische Zuordnung ueber MiData)
+CREATE TABLE IF NOT EXISTS org_anfragen (
+    org_id          INT UNSIGNED NOT NULL,
+    user_id         INT UNSIGNED NOT NULL,
+    status          VARCHAR(12) NOT NULL DEFAULT 'offen',
+    rolle           ENUM('admin','mitglied') NOT NULL DEFAULT 'mitglied',
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (org_id, user_id),
+    INDEX idx_oa_user (user_id),
+    CONSTRAINT fk_oa_org FOREIGN KEY (org_id) REFERENCES organisationen(id) ON DELETE CASCADE,
+    CONSTRAINT fk_oa_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- MiData-Gruppen (hitobito), deren Mitglieder automatisch in die Organisation kommen
+CREATE TABLE IF NOT EXISTS org_midata_gruppen (
+    gruppe_id       INT UNSIGNED PRIMARY KEY,
+    org_id          INT UNSIGNED NOT NULL,
+    name            VARCHAR(200) NOT NULL DEFAULT '',
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_omg_org (org_id),
+    CONSTRAINT fk_omg_org FOREIGN KEY (org_id) REFERENCES organisationen(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Gruppen einer Person laut MiData, Stand letzter MiData-Login (ohne passive Rollen).
+-- leitung = 1: Rolle mit Leitungsrechten, darf die Gruppe mit einer Organisation verknuepfen
+CREATE TABLE IF NOT EXISTS user_midata_gruppen (
+    user_id         INT UNSIGNED NOT NULL,
+    gruppe_id       INT UNSIGNED NOT NULL,
+    name            VARCHAR(200) NOT NULL DEFAULT '',
+    leitung         TINYINT(1) NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, gruppe_id),
+    INDEX idx_umg_gruppe (gruppe_id),
+    CONSTRAINT fk_umg_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- =====================================================================
 -- Crawler-Steuerung (Dez 2026, Admin-Bereich)
 -- =====================================================================

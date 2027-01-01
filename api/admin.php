@@ -63,9 +63,9 @@ if ($aktion === 'user_speichern') {
         }
         if ($orgs !== null) {
             $betroffen = array_unique(array_merge(array_keys($orgs), array_map('intval', array_column(db_alle('SELECT org_id FROM org_mitglieder WHERE user_id = ?', [$id]), 'org_id'))));
-            db_exec('DELETE FROM org_mitglieder WHERE user_id = ?', [$id]);
-            foreach ($orgs as $oid => $rolle) {
-                db_exec('INSERT INTO org_mitglieder (org_id, user_id, rolle, created_at) VALUES (?,?,?,?)', [$oid, $id, $rolle, jetzt()]);
+            foreach ($betroffen as $oid) {
+                if (!isset($orgs[$oid])) { org_austragen($oid, $id); continue; }
+                if (!org_aufnehmen($oid, $id, $orgs[$oid], 'admin')) { db_exec('UPDATE org_mitglieder SET rolle = ? WHERE org_id = ? AND user_id = ?', [$orgs[$oid], $oid, $id]); }
             }
             // Vom Admin angelegtes Konto mit genau einer Organisation: deren Admins duerfen es verwalten
             if (count($orgs) === 1) { db_exec("UPDATE users SET konto_org_id = ? WHERE id = ? AND konto_org_id IS NULL AND herkunft = 'admin'", [array_key_first($orgs), $id]); }
